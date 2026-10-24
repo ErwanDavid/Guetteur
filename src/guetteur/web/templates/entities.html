@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block body %}
+<form><select name="type"><option value="">all types</option>{% for t in types %}<option {{'selected' if t==type}}>{{t}}</option>{% endfor %}</select>
+<select name="predicate"><option value="">all relations</option>{% for p in predicates %}<option {{'selected' if p==predicate}}>{{p}}</option>{% endfor %}</select>
+<input name="q" placeholder="name" value="{{q}}"><button>Filter</button></form>
+<div class="cols">
+<section><h3>Entities ({{rows|length}})</h3>
+{% for e, n in rows %}<div class="card"><span class="score s-lo" title="documents">{{n}}</span><a href="/entity/{{e.id}}"><b>{{e.name}}</b></a> <span class="tag">{{e.type}}</span>
+{% if e.aliases %}<span class="meta">aka {{e.aliases|join(', ')}}</span>{% endif %}</div>{% else %}<p class="meta">No entities yet.</p>{% endfor %}</section>
+<section><h3>Relations ({{rels|length}})</h3>
+{% for r in rels %}<div class="card"><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
+<div class="meta">[{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></div></div>{% else %}<p class="meta">No relations yet.</p>{% endfor %}</section>
+</div>
+{% endblock %}

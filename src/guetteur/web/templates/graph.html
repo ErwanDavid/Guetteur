@@ -1,0 +1,66 @@
+{% extends "base.html" %}{% block body %}
+<form>
+ {% if focus %}<input type="hidden" name="entity" value="{{focus.id}}">
+ <label>depth <select name="depth">{% for n in [1,2,3] %}<option {{'selected' if n==depth}}>{{n}}</option>{% endfor %}</select></label>
+ {% elif doc %}<input type="hidden" name="doc" value="{{doc}}">
+ {% else %}
+ <select name="type"><option value="">all types</option>{% for t in types %}<option {{'selected' if t==type}}>{{t}}</option>{% endfor %}</select>
+ <input name="q" placeholder="name" value="{{q}}">
+ <label>top <input type="number" name="limit" min="5" max="300" value="{{limit}}" style="width:4.5rem"></label>
+ {% endif %}
+ <select name="predicate"><option value="">all relations</option>{% for p in predicates %}<option {{'selected' if p==predicate}}>{{p}}</option>{% endfor %}</select>
+ <button>Apply</button>
+ {% if focus or doc %}<a href="/graph" style="align-self:center">back to overview</a>{% endif %}
+</form>
+<p class="meta">{% if focus %}Neighbourhood of <b>{{focus.name}}</b>{% elif doc %}Relations of document {{doc}}{% else %}Most connected entities{% endif %}
+ <span id="count"></span> <span class="legend" id="legend"></span><br>
+ Solid edge = fact, dashed = claim, red = denial. Node size = number of documents. Click a node or an edge for details.</p>
+<div class="cols" style="grid-template-columns:minmax(0,3fr) minmax(0,1fr)">
+ <div id="cy"></div>
+ <div id="side" class="card"><span class="meta">Select a node or an edge.</span></div>
+</div>
+<script src="/static/cytoscape.min.js"></script>
+<script>
+const COLORS={PERSON:"#5aa9ff",ORG:"#ffb347",LOCATION:"#6fcf97",DATE:"#9aa5b1",OBSERVATION:"#ff6b6b",OBJECT:"#c792ea",PROGRAM:"#f2e55c",DOCUMENT:"#4dd0e1",EVENT:"#ff8ad8"};
+const side=document.getElementById("side");
+function el(tag,text,attrs){const e=document.createElement(tag);if(text!=null)e.textContent=text;for(const k in(attrs||{}))e.setAttribute(k,attrs[k]);return e}
+function show(...nodes){side.replaceChildren(...nodes)}
+const rel=el("ul");
+const legend=document.getElementById("legend");
+for(const t in COLORS){const s=el("span");s.style.background=COLORS[t];legend.append(s,t+" ")}
+fetch("/api/graph"+location.search).then(r=>r.json()).then(g=>{
+ document.getElementById("count").textContent="— "+g.nodes.length+" entities, "+g.edges.length+" relations";
+ if(!g.nodes.length){show(el("p","No relations to draw yet. Run extraction first.",{class:"meta"}));return}
+ const cy=cytoscape({container:document.getElementById("cy"),elements:g,wheelSensitivity:.3,maxZoom:2.5,minZoom:.2,
+  style:[
+   {selector:"node",style:{label:"data(label)",color:"#dde","font-size":10,"text-valign":"bottom","text-margin-y":3,
+     "text-wrap":"ellipsis","text-max-width":110,
+     "background-color":e=>COLORS[e.data("type")]||"#889",width:e=>14+6*Math.sqrt(e.data("docs")),height:e=>14+6*Math.sqrt(e.data("docs"))}},
+   {selector:"node[?focus]",style:{"border-width":3,"border-color":"#fff"}},
+   {selector:"edge",style:{width:1.5,"line-color":"#557","target-arrow-color":"#557","target-arrow-shape":"triangle",
+     "curve-style":"bezier",label:"data(label)","font-size":10,color:"#aab","text-rotation":"autorotate","text-background-color":"#12161f","text-background-opacity":.8}},
+   {selector:'edge[asserted_as="claim"]',style:{"line-style":"dashed"}},
+   {selector:'edge[asserted_as="denial"]',style:{"line-color":"#d9534f","target-arrow-color":"#d9534f","line-style":"dashed"}},
+   {selector:":selected",style:{"overlay-color":"#7cb7ff","overlay-opacity":.3}},
+   {selector:".dim",style:{opacity:.15}}],
+  });
+ const lay=cy.layout({name:"cose",animate:false,randomize:true,nodeDimensionsIncludeLabels:true,nodeRepulsion:()=>60000,
+  idealEdgeLength:()=>110,nodeOverlap:40,componentSpacing:80,gravity:.8,numIter:3000,padding:40});
+ lay.one("layoutstop",()=>{cy.fit(undefined,30);if(cy.zoom()>1.2){cy.zoom(1.2);cy.center()}});
+ lay.run();
+ cy.on("tap","node",ev=>{const d=ev.target.data();cy.elements().addClass("dim");ev.target.closedNeighborhood().removeClass("dim");
+  show(el("h3",d.label),el("span",d.type,{class:"tag"}),el("p",d.docs+" document(s)",{class:"meta"}),
+   ...(d.aliases.length?[el("p","aka "+d.aliases.join(", "),{class:"meta"})]:[]),
+   el("a","Entity page",{href:"/entity/"+d.eid}),el("br"),el("a","Re-centre graph here",{href:"/graph?entity="+d.eid+"&depth=1"}),
+   el("h4","Most related "+d.type),rel);
+  fetch("/api/related/"+d.eid+"?limit=8").then(r=>r.json()).then(list=>{
+   rel.replaceChildren(...(list.length?list.map(o=>{const li=el("li");li.append(el("a",o.name,{href:"/graph?entity="+o.id+"&depth=1"}),
+    el("span"," "+o.docs+" doc, "+o.shared+" shared",{class:"meta"}));return li}):[el("li","none",{class:"meta"})]))})});
+ cy.on("tap","edge",ev=>{const d=ev.target.data();const items=[el("h3",d.label),
+   el("p",ev.target.source().data("label")+" → "+ev.target.target().data("label")),el("span",d.asserted_as,{class:"tag"})];
+  d.evidence.forEach(x=>{const p=el("p","“"+x.quote+"” ",{class:"meta"});p.append(el("a","doc "+x.doc,{href:"/doc/"+x.doc}),
+   document.createTextNode(" ["+x.asserted_as+", "+Number(x.confidence).toFixed(1)+"]"));items.push(p)});show(...items)});
+ cy.on("tap",ev=>{if(ev.target===cy){cy.elements().removeClass("dim");show(el("span","Select a node or an edge.",{class:"meta"}))}});
+});
+</script>
+{% endblock %}

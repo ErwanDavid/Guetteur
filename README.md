@@ -1,0 +1,358 @@
+# Guetteur
+
+Guetteur collects UFO/UAP-related items from configured RSS feeds, web pages, and
+YouTube channels, filters them using the global `keywords` list, and can summarize
+matching documents with an OpenAI-compatible LLM. It also provides a web interface
+for browsing collected documents.
+
+## Setup
+
+Install the project and its dependencies in a Python 3.11+ environment:
+
+```bash
+python -m pip install -e .
+```
+
+Edit `config.yaml` to configure sources, storage, LLM settings, and keywords. LLM
+profiles are defined as top-level `llm_*` mappings; choose one by setting `llm` to
+its profile name:
+
+```bash
+# In config.yaml:
+llm: llm_local
+```
+
+The sample config includes `llm_local`, `llm_mistral`, and `llm_mistral_big`.
+Switch profiles by changing only the `llm:` selector. Set the API key environment
+variable named by the selected profile's `api_key_env` (for example,
+`MISTRAL_API_KEY` for the Mistral profiles). Existing configs with an inline `llm:`
+mapping are still supported.
+
+### PostgreSQL with Docker
+
+To run a local PostgreSQL database:
+
+```bash
+docker run -d --name guetteur-db \
+  -e POSTGRES_USER=guetteur -e POSTGRES_PASSWORD=guetteur -e POSTGRES_DB=guetteur \
+  -p 5432:5432 -v guetteur-pgdata:/var/lib/postgresql/data \
+  postgres:16
+```
+
+Then point Guetteur at it, either in `config.yaml` (`storage.url`) or with the
+environment variable:
+
+```bash
+export GUETTEUR_DB_URL=postgresql+psycopg://guetteur:guetteur@localhost:5432/guetteur
+```
+
+Data is kept in the `guetteur-pgdata` volume. Use `docker stop guetteur-db` and
+`docker start guetteur-db` to stop and restart it.
+
+Commands use `config.yaml` by default. Select another config with `--config` or
+`-c`, for example `guetteur fetch -c config.local.yaml`.
+
+Commands write timestamped logs to `log/guetteur.log` relative to the current
+working directory and also print logs to the console. The log file rotates at
+5 MiB, retaining up to five previous files.
+
+## Commands
+
+### Run the scheduled service and web interface
+
+```bash
+guetteur run
+```
+
+By default the daemon starts the web interface and summarizes and extracts pending
+documents every 10 minutes, but it does **not** scan for new documents. Add `--scan`
+to also fetch the enabled sources (using each source's interval, or the configured
+default) and import the document library (hourly):
+
+```bash
+guetteur run --scan
+```
+
+Use `--no-web` to run the scheduled jobs without the interface:
+
+```bash
+guetteur run --no-web
+```
+
+### Fetch sources once
+
+Fetch all configured sources:
+
+```bash
+guetteur fetch
+```
+
+Fetch only one source by its configured ID:
+
+```bash
+guetteur fetch aaro
+```
+
+### Import curated documents (PDF or web pages)
+
+Besides the monitored sources, you can add one-off documents (a report PDF, a
+Wikipedia article, ...) listed in a dedicated YAML file, `documents.yaml` next to
+`config.yaml`:
+
+```yaml
+documents:
+  - title: Cometa Report EN
+    kind: official            # free label, max 20 characters
+    author: COMETA            # optional
+    url: "https://archive.org/download/.../The%20Cometa%20Report.pdf"
+  - title: Phoenix Lights
+    kind: wikipedia
+    url: https://en.wikipedia.org/wiki/Phoenix_Lights
+    published_at: 1997-03-13  # optional, as are `tags: [..]`
+```
+
+```bash
+guetteur import-docs                    # files/folders from `library:` in config.yaml
+guetteur import-docs extra.yaml docs/   # explicit YAML files or folders (one file per document works too)
+guetteur import-docs --refresh          # download already stored documents again
+```
+
+A file may hold a `documents:` list, a plain list, or a single entry. PDFs are detected
+automatically and converted to text; other URLs are cleaned with trafilatura. Imported
+documents get the source id `library`, are not filtered by keywords, and then go through
+the normal summary and extraction steps. Documents already stored are not downloaded
+again (only their title, author, kind and date are updated from the file); a changed
+page is stored as a new version. A failing URL is reported and does not stop the others.
+Point `library:` in `config.yaml` at other files or folders (relative to the config
+directory); `guetteur run` imports them at startup and then hourly.
+
+### Summarize pending documents
+
+```bash
+guetteur summarise
+```
+
+Set the maximum number of documents to process in one run:
+
+```bash
+guetteur summarise --limit 5
+```
+
+### Translate summaries
+
+```bash
+guetteur translate                # French, documents without a translation yet
+guetteur translate --limit 5
+guetteur translate --force        # redo existing translations
+```
+
+Translates the title, summary, key points, claims and notes with the `summary` task's endpoint and model,
+using the `prompts/translate.v1.md` prompt, and stores the result in the `translation` table (one row
+per document and language; the language is chosen with `--lang`, but only `fr` is offered in the web
+UI). Re-summarising a document deletes its translations. Not part of `guetteur run`: run it after
+`summarise`.
+
+### Run only the web interface
+
+```bash
+guetteur web
+```
+
+The host and port are read from the `web` section in `config.yaml`.
+
+### Export the database to SQLite
+
+```bash
+guetteur savedb                      # writes exports/guetteur-<timestamp>.sqlite3
+guetteur savedb -o backup.sqlite3    # or choose the file (it must not exist yet)
+guetteur savedb --dir /path/to/dir   # or choose the directory
+```
+
+Copies every table (documents, summaries, entities, mentions, relations, source state) into a
+standalone SQLite file, whatever the configured database is. The source database is only read,
+never modified, so it is safe to run while the daemon is running. On Postgres the copy is taken
+in a single consistent snapshot. Open the result with any SQLite tool.
+
+### Export a static website
+
+```bash
+guetteur export-website ./public-site
+```
+
+Writes a static HTML/CSS/JavaScript site and `data.json` to the chosen directory.
+It includes article summaries and scores, entities, relations, searchable article
+and entity lists, detail pages and an interactive graph. Article full text and
+database credentials are not exported. There are no edit or delete controls:
+the site is a read-only snapshot. Re-run the command and publish the updated
+directory to refresh it.
+
+To publish with GitHub Pages, push the generated directory contents to the
+repository/branch configured for Pages. Treat the JSON as public: it includes
+article metadata, summaries, extracted entities, relation evidence quotes and
+source URLs. Review it before publishing.
+
+### Restore the database from a SQLite file
+
+```bash
+guetteur restoredb exports/guetteur-20261018-021500.sqlite3            # target must be empty
+guetteur restoredb backup.sqlite3 --replace                            # overwrite (asks to confirm; -y skips)
+```
+
+Loads a file written by `savedb` (or `archive-reset`) into the configured database. By default it
+refuses to run unless the target is empty, so it cannot clobber existing data by accident; with
+`--replace` the current data is deleted first. The restore is a single transaction, so a failure
+leaves the database unchanged. On Postgres the id sequences are reset afterwards so new rows
+continue after the restored ones. Stop the daemon first for a clean result.
+
+### Archive the database and start fresh
+
+```bash
+guetteur archive-reset
+```
+
+After confirmation, this writes the Guetteur tables to a timestamped SQLite
+database under `archives/`, then clears those tables from the configured database.
+Choose another archive directory with `--archive-dir`:
+
+```bash
+guetteur archive-reset --archive-dir /path/to/archives
+```
+
+Keep the archive files somewhere safe; this command is intended to clear the
+current data set while preserving the old data for later analysis.
+
+### Extract entities and relations
+
+```bash
+guetteur extract --limit 10          # add --force to redo processed documents
+```
+
+See [Entity and relation extraction](#entity-and-relation-extraction).
+
+### Command help
+
+```bash
+guetteur --help
+guetteur fetch --help
+guetteur status
+guetteur archive-reset --help
+```
+
+`guetteur status` checks the web service at the configured host and port, then runs a database
+connectivity check and reports document, summary, entity and relation counts. Each successful
+`/status` request records the caller IP and timestamp in the database; the IP is also written to
+the main application log. The web service must be running.
+
+Add `--debug` before a command to enable verbose DEBUG-level logs:
+
+```bash
+guetteur --debug run
+guetteur --debug fetch aaro
+```
+
+## Configuration notes
+
+- `endpoints.<name>.response_format` controls JSON mode: `auto` (default) tries
+  `json_object`, falls back to `json_schema` (LM Studio, which rejects `json_object`)
+  and finally to no constraint, remembering what works. Force one with `json_object`,
+  `json_schema` or `none`. The same key works in the legacy `llm_*` profiles.
+- `keywords` is the global list used both to filter collected items and to tag
+  stored documents.
+- Sources accept `max_items` to configure how many feed entries or linked pages
+  to inspect. YouTube's default Atom feed contains at most 15 videos; setting
+  `max_items` above 15 uses yt-dlp to list older uploads from the channel.
+- `storage.url` selects the database. The `GUETTEUR_DB_URL` environment variable,
+  when set, overrides the value in the config file.
+- The selected `llm_*` profile's `base_url`, `model`, `system_prompt`, and
+  `api_key_env` configure summarization.
+- Sources can be disabled with `enabled: false`.
+- Additional sources include GEIPAN, NASA UAP, NARCAP, SCU, and Metabunk. NUFORC
+  is configured but disabled because its site currently returns HTTP 403 to the
+  collector; set `enabled: true` for that source if access becomes available.
+
+
+## Entity and relation extraction
+
+`guetteur extract [--limit N] [--force]` (also scheduled every 10 minutes by `guetteur run`)
+asks an LLM for a strict JSON graph per document: entities (PERSON, ORG, LOCATION, DATE,
+OBSERVATION, OBJECT, PROGRAM, DOCUMENT, EVENT) and relations (WITNESSED, REPORTED, OCCURRED_AT,
+TESTIFIED_BEFORE, ...). Output is validated: unknown types, predicates or ids are dropped, and a
+relation is kept only if its `evidence` quote appears verbatim in the document. Entities are
+merged across documents by type plus normalised name/alias. Browse them at `/entities`.
+
+Summary and extraction track their state independently (`summary_status`, `extract_status`:
+pending / done / failed / skipped), so either can be re-run. Each task can use its own
+endpoint, model and prompt: URLs and key variables are defined once under `endpoints:`, and each entry under `tasks:` (`summary`, `extract`) picks an `endpoint`, `model` and `prompt` file in `config.yaml`; prompts live in
+`prompts/` next to `config.yaml` (edit them freely) and the version is taken from the file name (`extract.v1.md`).
+
+### LLM call log
+
+Every LLM call appends a metadata line (task, model, document, latency, usage, errors) to
+`llm_log` (default `logs/llm.jsonl`). Add the global `--llm-verbose` flag (or set
+`GUETTEUR_LLM_VERBOSE=1`) to also record full requests and responses:
+
+```bash
+guetteur --llm-verbose extract --limit 5
+```
+
+The log can contain full article text; keep it out of version control.
+
+
+## Web interface
+
+`guetteur run` or `guetteur web` serves the UI (default `http://127.0.0.1:8000`). A dropdown in
+the header switches between three sections:
+
+- **Articles** (`/`): documents shown as cards in a two-column grid (one column on narrow
+  screens). Sort by summary relevance (default; ties broken by date), by strangeness (👽 badge, with a minimum-strangeness filter) or by latest (publication
+  date, falling back to fetch date), by published date only (undated last) or by fetched
+  date. Filter by time window, source, minimum relevance, text
+  search or topic. Each card shows the summary, extracted entities as type-labeled links
+  (for example, `person: Jay Stratton`), and a Delete button; click a title for the
+  document page with key points, claims, extracted entities and relations (with evidence
+  quotes) and the full extracted text. A document not yet extracted shows an **Extract now**
+  button (and **Re-extract** once done) that runs extraction immediately, ignoring the queue. Likewise **Summarise now** / **Re-summarise**
+  redo the summary, relevance and strangeness (a failed re-summary keeps the previous one). The page footer lists each source's last run and errors.
+  A language selector in the header (English / Français, kept in a cookie) shows the stored French translation of titles and summaries when one exists, else the original. The document page has a **Translate now** / **Re-translate** button that translates that summary immediately.
+- **Entities & relations** (`/entities`): entities on the left (type, aliases, number of
+  documents mentioning them) and relations on the right (subject, predicate, object, fact /
+  claim / denial label, confidence, evidence quote and a link to the document). Filter by entity
+  type, relation type or name; filtering by type or name also limits the relations to those
+  involving the matching entities. The relation list shows the latest 200. `/entity/{id}` shows
+  one entity's relations and documents.
+
+- **Graph** (`/graph`): an interactive [Cytoscape.js](https://js.cytoscape.org/) graph of the
+  entities and relations (the library is vendored in `web/static/`, so no internet access is
+  needed). Nodes are coloured by entity type and sized by the number of documents mentioning
+  them. Edges are labelled with the predicate: solid for facts, dashed for claims, red for
+  denials. Click a node for its details (entity page, re-centre on it) or an edge for the
+  evidence quotes and source documents. Three scopes are available: the top-N most connected
+  entities (filter by type, name or relation), one entity's neighbourhood (1-3 hops, via
+  "Open in graph" on an entity page) and one document's relations ("view as graph" on a
+  document page). The JSON behind it is at `/api/graph` (same query parameters: `entity`,
+  `depth`, `doc`, `type`, `q`, `predicate`, `limit`).
+
+Restart the daemon after upgrading to pick up template changes.
+
+## Data model
+
+![Database schema](docs/schema.png)
+
+- `document`: one row per fetched page, PDF or video (unique on URL plus content hash), with
+  independent `summary_status` and `extract_status` (pending / done / failed / skipped) and the
+  attempt counts. Extraction also stores the model and prompt version used.
+- `summary`: one per document; the LLM JSON is in `data`, and `relevance` (0-10) and `strangeness`
+  (0-10, NULL for summaries made before it existed) are columns. Relevance says how important the
+  item is; strangeness says how extraordinary the reported phenomenon is (huge objects, impossible
+  movements or appearances), whatever the source's credibility.
+- `translation`: translated summary of a document, unique on `document_id` plus `lang`; `data` holds the
+  translated title, summary, key points, claims, strangeness reasons and credibility notes.
+- `entity`: a canonical thing, unique on `type` plus normalised `key`, with `aliases`.
+- `mention`: links a document to an entity; `attrs` holds per-document detail such as a
+  sighting's date, shape or sensors.
+- `relation`: subject, predicate and object entities found in a document, with the verbatim
+  `evidence` quote, `confidence` and `asserted_as` (fact / claim / denial).
+
+The `source_state` table (source health) is not shown in the diagram, nor is `translation`. Older databases are
+migrated automatically on startup (new tables, such as `translation`, are created; `savedb`, `restoredb` and
+`archive-reset` include them, and exports made before a table existed restore fine without it).

@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block body %}
+<h2>{{e.name}} <span class="tag">{{e.type}}</span></h2>
+{% if e.aliases %}<p class="meta">aka {{e.aliases|join(', ')}}</p>{% endif %}
+{% if e.attrs %}<p class="meta">{{e.attrs}}</p>{% endif %}
+<p><a href="/graph?entity={{e.id}}&depth=1">Open in graph</a> · <a href="/graph?entity={{e.id}}&depth=2">2 hops</a></p>
+<h4>Relations</h4><ul>{% for r in rels %}<li><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
+<span class="meta">[{{r.asserted_as}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></span></li>{% endfor %}</ul>
+{% if related %}<h4>Most related {{e.type}}</h4><ul>{% for o in related %}<li><a href="/entity/{{o.id}}">{{o.name}}</a> <span class="meta">{{o.docs}} shared doc(s), {{o.shared}} shared neighbour(s)</span></li>{% endfor %}</ul>{% endif %}
+<h4>Documents</h4>{% for d in docs %}<div class="card"><a href="/doc/{{d.id}}">{{d.title or d.url}}</a> <span class="meta">{{d.source_id}}</span></div>{% endfor %}
+{% endblock %}

@@ -1,0 +1,25 @@
+Metadata-Version: 2.4
+Name: guetteur
+Version: 0.1.0
+Requires-Python: >=3.11
+Requires-Dist: httpx
+Requires-Dist: feedparser
+Requires-Dist: trafilatura
+Requires-Dist: sqlalchemy>=2
+Requires-Dist: psycopg[binary]
+Requires-Dist: pydantic>=2
+Requires-Dist: pyyaml
+Requires-Dist: apscheduler<4
+Requires-Dist: fastapi
+Requires-Dist: uvicorn
+Requires-Dist: jinja2
+Requires-Dist: typer
+Requires-Dist: openai
+Requires-Dist: pypdf
+Requires-Dist: cryptography>=3.1
+Requires-Dist: youtube-transcript-api
+Requires-Dist: yt-dlp
+Requires-Dist: markdown
+Requires-Dist: beautifulsoup4
+Provides-Extra: wsgi
+Requires-Dist: a2wsgi; extra == "wsgi"

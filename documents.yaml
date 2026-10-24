@@ -1,0 +1,19 @@
+# Curated documents imported with `guetteur import-docs` (and hourly by `guetteur run`).
+# Each entry: title, kind (max 20 chars), url (PDF or web page) are required;
+# author, published_at (YYYY-MM-DD) and tags are optional.
+documents:
+  - title: Phoenix Lights
+    kind: wikipedia
+    url: https://en.wikipedia.org/wiki/Phoenix_Lights
+  - title: Pratto / Colares
+    kind: wikipedia
+    url: https://pt.wikipedia.org/wiki/Opera%C3%A7%C3%A3o_Prato
+  - title: Varghina Incident
+    kind: wikipedia
+    url: https://pt.wikipedia.org/wiki/Incidente_de_Varginha
+  - title: Rirle Incident
+    kind: wikipedia
+    url: https://en.wikipedia.org/wiki/Rirle_Incident
+  - title: Isaac Caret Hoax
+    kind: web
+    url: https://www.icze4r.org/apocalypse/isaac.caret.hoax.html

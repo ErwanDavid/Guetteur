@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block body %}
+<h2>Help</h2>
+<div class="card">
+<p>Guetteur has three main sections, available from the menu at the top.</p>
+<h4>1. Articles (default page)</h4>
+<p>The latest articles, sorted by publication date. Use the filter bar at the top (period, relevance, strangeness, source, keyword, sort order) to narrow the list. The language selector in the header switches summaries between English and French; articles not yet translated (see <code>guetteur translate</code>) stay in English.</p>
+<h4>2. Entities &amp; relations</h4>
+<p>The main entities (people, organisations, programs, observations...) and the relations between them. Filter by entity type first (for example PERSON or PROGRAM), then optionally by name or relation type.</p>
+<h4>3. Graph</h4>
+<p>Interactive graphs of relations. They are most useful when opened from a specific entity: use "Open in graph" on an entity page, or click a node and choose "Re-centre graph here". The overview without an entity shows only the most connected entities.</p>
+</div>
+{% endblock %}

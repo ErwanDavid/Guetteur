@@ -1,0 +1,156 @@
+keywords:
+  - UFO
+  - UAP
+  - unidentified
+  - extraterrestrial
+  - extraterrestre
+  - vie extraterrestre
+  - vie extra-terrestre
+  - espace
+  - disclosure
+  - ovni
+  - NHI
+  - non-human-intellignece
+  - non-human entity
+  - non-human lifeform
+  - non-human being
+  - unidentified aerial phenomenon
+  - non-human intelligence
+  - non-human consciousness
+  - non-human mind
+  - fireball
+  - fireballs
+  - bolide
+  - close encounter
+  - transmedium
+  - star gate
+  - stargate
+  - roswell
+  - trinity
+  - RR3
+  - RR2
+  - abduction
+  - PAN
+  - mystery drones
+  - drone sightings
+  - drone activity
+
+
+storage:
+  url: sqlite:///guetteur.sqlite3
+  # url: postgresql+psycopg://guetteur:guetteur@localhost:5432/guetteur
+
+# LLM endpoints: URL + API-key env var, defined once. Any OpenAI-compatible server works.
+endpoints:
+  local:   { base_url: "http://localhost:11434/v1", api_key_env: OLLAMA_API_KEY }   # Ollama ignores the key
+  mistral: { base_url: "https://api.mistral.ai/v1", api_key_env: MISTRAL_API_KEY }
+  openai:  { base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
+
+# Each task picks an endpoint, a model and its own prompt file
+# (looked up in ./prompts/ next to this file; the version is read from the file name).
+tasks:
+  summary:
+    endpoint: mistral
+    model: ministral-8b-2512 #ministral-3:3b # ministral-8b-2512
+    prompt: summary.v2.md
+    max_input_chars: 10000
+    batch_size: 20                  # documents per run
+  extract:
+    endpoint: mistral
+    model: ministral-8b-2512
+    prompt: extract.v2.md
+    max_input_chars: 15000
+    batch_size: 10
+    min_relevance: 3                # skip documents whose summary relevance is lower
+
+llm_log: logs/llm.jsonl             # every LLM call; --llm-verbose adds full prompts/responses
+
+defaults:
+  interval_minutes: 60
+  user_agent: "Guetteur/0.1 (+uap-monitor)"
+
+web: { host: 127.0.0.1, port: 8000 }
+
+sources:
+  - id: blackvault
+    type: rss
+    url: https://www.theblackvault.com/documentarchive/feed/
+  - id: debrief
+    type: rss
+    url: https://thedebrief.org/feed/
+  - id: popular-mechanics
+    type: rss
+    url: https://www.popularmechanics.com/rss/all.xml/
+  - id: aaro
+    type: html_list
+    url: https://www.aaro.mil/UAP-Records/
+    link_pattern: "/Portals/|/UAP-Cases/|\\.pdf"
+  - id: geipan
+    type: html_list
+    url: https://www.geipan.fr/fr/recherche/
+    link_pattern: '/fr/cas/'
+  - id: nasa-uap
+    type: html_list
+    url: https://science.nasa.gov/uap/
+  - id: narcap
+    type: html_list
+    url: https://www.narcap.org/research
+  - id: scu
+    type: html_list
+    url: https://www.explorescu.org/publications
+  - id: metabunk
+    type: rss
+    url: https://www.metabunk.org/forums/-/index.rss
+  - id: nuforc
+    type: html_list
+    url: https://nuforc.org/
+    enabled: false  # Currently returns HTTP 403; enable once fetch access is available.
+  - id: astrouniver
+    type: html_list
+    url: https://www.astrounivers.com/categorie/ovnis/
+  - id: sentinel-news
+    type: html_list
+    url: https://www.sentinel-news.fr/archive
+  - id: richard MDolan
+    type: youtube_channel
+    channel_id: UCnaIeNm-jSa1l8yHrn7PlQg
+    transcript: true
+    max_items: 50
+  - id: JesseMichels
+    type: youtube_channel
+    channel_id: UCuG2KzrIMe3qoNcuDVpwnXw
+    max_items: 50
+    transcript: true
+  - id: uapGerb
+    type: youtube_channel
+    channel_id: UCXr8USOuzZN_3y_efZpryrg
+    transcript: true
+    max_items: 50
+  - id: TheAgeOfDisclosure
+    type: youtube_channel
+    channel_id: UCuA6Xj4Yk_fNFDa-do2-IRg
+    transcript: true
+    max_items: 50
+  - id: Telegraph
+    type: html_list
+    url: https://www.telegraph.co.uk/search/?q=ufo/
+  - id: ExoMagazinTV
+    type: youtube_channel
+    channel_id: UCsDFg3IOIpD3kOIyTrwXKrg
+    max_items: 50
+    transcript: true
+  - id: LeJournaldeLespace
+    type: youtube_channel
+    channel_id: UCypzG0nv9B65DwOLJ578rZQ
+    transcript: true
+    max_items: 50
+  - id: NewsNation
+    type: youtube_channel
+    channel_id: UCCjG8NtOig0USdrT5D1FpxQ
+    transcript: true
+    max_items: 50
+  - id: UAO file
+    type: youtube_channel
+    channel_id: UCOuk7OJifkj3mVzsWuVoiPA
+    transcript: true
+    max_items: 50

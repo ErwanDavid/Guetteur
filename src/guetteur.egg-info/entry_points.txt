@@ -1,0 +1,2 @@
+[console_scripts]
+guetteur = guetteur.cli:app

@@ -1,0 +1,10 @@
+log/
+logs/
+log/
+archives/
+*.db
+.venv/
+__pycache__/
+exports/
+*.bin
+*.sqlite3
