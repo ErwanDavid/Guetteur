@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<h2>Source status</h2>
+<table class="meta">
+ <thead><tr><th>Source</th><th>Status</th><th>Last run</th><th>Items</th><th>Error</th></tr></thead>
+ <tbody>{% for st in states %}
+ <tr><td>{{st.id}}</td><td>{{st.last_status or ''}}</td><td>{{st.last_run.strftime('%Y-%m-%d %H:%M') if st.last_run else ''}}</td><td>{{st.items_total}}</td><td class="err">{{st.last_error or ''}}</td></tr>
+ {% else %}<tr><td colspan="5">No source status available.</td></tr>{% endfor %}</tbody>
+</table>
+{% endblock %}

@@ -48,10 +48,49 @@ fetch("/api/graph"+location.search).then(r=>r.json()).then(g=>{
   idealEdgeLength:()=>110,nodeOverlap:40,componentSpacing:80,gravity:.8,numIter:3000,padding:40});
  lay.one("layoutstop",()=>{cy.fit(undefined,30);if(cy.zoom()>1.2){cy.zoom(1.2);cy.center()}});
  lay.run();
+ async function expandGraph(node,button){
+  button.disabled=true;
+  const params=new URLSearchParams({entity:node.data("eid"),depth:"1"});
+  const predicate=new URLSearchParams(location.search).get("predicate");
+  let existing;
+  if(predicate)params.set("predicate",predicate);
+  try{
+   const response=await fetch("/api/graph?"+params);
+   if(!response.ok)throw new Error("Graph request failed");
+   const graph=await response.json();
+  existing=cy.nodes().filter(n=>!n.locked());
+   existing.lock();
+   const position=node.position();
+   cy.batch(()=>{
+    graph.nodes.forEach(item=>{if(cy.getElementById(item.data.id).empty())cy.add({...item,position:{x:position.x+(Math.random()-.5)*100,y:position.y+(Math.random()-.5)*100}})});
+    graph.edges.forEach(item=>{
+     const data=item.data;
+     const edge=cy.edges().filter(e=>e.data("source")===data.source&&e.data("target")===data.target&&e.data("label")===data.label).first();
+     if(edge.empty())cy.add(item);
+     else{
+      const evidence=edge.data("evidence");
+      const known=new Set(evidence.map(entry=>JSON.stringify(entry)));
+      data.evidence.forEach(entry=>{const key=JSON.stringify(entry);if(!known.has(key)){evidence.push(entry);known.add(key)}});
+      edge.data("evidence",evidence);
+      if(data.asserted_as==="denial"||data.asserted_as==="fact"&&edge.data("asserted_as")==="claim")edge.data("asserted_as",data.asserted_as);
+     }
+    });
+   });
+   cy.elements().removeClass("dim");
+   document.getElementById("count").textContent="— "+cy.nodes().length+" entities, "+cy.edges().length+" relations";
+   const layout=cy.layout({name:"cose",animate:false,randomize:false,nodeDimensionsIncludeLabels:true,nodeRepulsion:()=>60000,
+    idealEdgeLength:()=>110,nodeOverlap:40,componentSpacing:80,gravity:.8,numIter:1000,padding:40,fit:false});
+   layout.one("layoutstop",()=>{existing.unlock();cy.fit(undefined,30);if(cy.zoom()>1.2){cy.zoom(1.2);cy.center()}});
+   layout.run();
+  }catch(error){if(existing)existing.unlock();show(el("p","Could not expand the graph. Please try again.",{class:"err"}));}
+  finally{button.disabled=false}
+ }
  cy.on("tap","node",ev=>{const d=ev.target.data();cy.elements().addClass("dim");ev.target.closedNeighborhood().removeClass("dim");
+  const expand=el("button","Expand graph here",{type:"button"});
+  expand.addEventListener("click",()=>expandGraph(ev.target,expand));
   show(el("h3",d.label),el("span",d.type,{class:"tag"}),el("p",d.docs+" document(s)",{class:"meta"}),
    ...(d.aliases.length?[el("p","aka "+d.aliases.join(", "),{class:"meta"})]:[]),
-   el("a","Entity page",{href:"/entity/"+d.eid}),el("br"),el("a","Re-centre graph here",{href:"/graph?entity="+d.eid+"&depth=1"}),
+   el("a","Entity page",{href:"/entity/"+d.eid}),el("br"),expand,
    el("h4","Most related "+d.type),rel);
   fetch("/api/related/"+d.eid+"?limit=8").then(r=>r.json()).then(list=>{
    rel.replaceChildren(...(list.length?list.map(o=>{const li=el("li");li.append(el("a",o.name,{href:"/graph?entity="+o.id+"&depth=1"}),

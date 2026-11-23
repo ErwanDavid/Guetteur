@@ -1,11 +1,26 @@
 from __future__ import annotations
 from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 import tempfile
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, delete
+from time import perf_counter
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, delete, event, false, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 from sqlalchemy.engine import URL
+
+log = logging.getLogger("guetteur.db")
+SLOW_QUERY_SECONDS = 1.0
+
+
+def _log_slow_query_before(conn, cursor, statement, parameters, context, executemany):
+    context._guetteur_query_started = perf_counter()
+
+
+def _log_slow_query_after(conn, cursor, statement, parameters, context, executemany):
+    elapsed = perf_counter() - context._guetteur_query_started
+    if elapsed >= SLOW_QUERY_SECONDS:
+        log.info("slow SQL query (%.3fs): %.2000s", elapsed, statement)
 
 
 def utcnow() -> datetime:
@@ -46,8 +61,10 @@ class Document(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     content_text: Mapped[str] = mapped_column(Text, default="")
+    content_origin: Mapped[str] = mapped_column(String(30), default="document", server_default="document")
     content_hash: Mapped[str] = mapped_column(String(64))
     tags: Mapped[list] = mapped_column(JSON, default=list)
+    starred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     summary_status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
     summary_attempts: Mapped[int] = mapped_column(Integer, default=0)
     extract_status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
@@ -62,6 +79,17 @@ class Document(Base):
 Document.translations = relationship("Translation", cascade="all, delete-orphan", lazy="select")
 Document.mentions = relationship("Mention", cascade="all, delete-orphan", lazy="select")
 Document.relations = relationship("Relation", cascade="all, delete-orphan", lazy="select")
+Document.descriptions = relationship("DocumentDescription", cascade="all, delete-orphan", lazy="select")
+
+
+class DocumentDescription(Base):
+    __tablename__ = "document_description"
+    __table_args__ = (UniqueConstraint("document_id", "source_url"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"), index=True)
+    source_url: Mapped[str] = mapped_column(String(1000))
+    text: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Summary(Base):
@@ -89,6 +117,30 @@ class Translation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class CorpusSummary(Base):
+    __tablename__ = "corpus_summary"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(100), index=True)
+    limit: Mapped[int] = mapped_column(Integer)
+    document_ids: Mapped[list] = mapped_column(JSON, default=list)
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_version: Mapped[str] = mapped_column(String(20))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CorpusTranslation(Base):
+    __tablename__ = "corpus_translation"
+    __table_args__ = (UniqueConstraint("corpus_summary_id", "lang"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    corpus_summary_id: Mapped[int] = mapped_column(ForeignKey("corpus_summary.id"), index=True)
+    lang: Mapped[str] = mapped_column(String(8), index=True)
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_version: Mapped[str] = mapped_column(String(20))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Entity(Base):
     __tablename__ = "entity"
     __table_args__ = (UniqueConstraint("type", "key"),)
@@ -98,6 +150,12 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(300))
     aliases: Mapped[list] = mapped_column(JSON, default=list)
     attrs: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class EntitySynonym(Base):
+    __tablename__ = "entity_synonym"
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entity.id"), primary_key=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("entity.id"), index=True)
 
 
 class Mention(Base):
@@ -136,6 +194,12 @@ def _migrate(engine) -> None:
             c.execute(text("ALTER TABLE summary ADD COLUMN strangeness INTEGER"))
             c.execute(text("CREATE INDEX IF NOT EXISTS ix_summary_strangeness ON summary (strangeness)"))
     cols = {c["name"] for c in insp.get_columns("document")}
+    if "content_origin" not in cols:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE document ADD COLUMN content_origin VARCHAR(30) NOT NULL DEFAULT 'document'"))
+    if "starred" not in cols:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE document ADD COLUMN starred BOOLEAN NOT NULL DEFAULT FALSE"))
     if "summary_status" in cols:
         return
     stmts = [
@@ -156,7 +220,20 @@ def _migrate(engine) -> None:
 
 
 def make_session_factory(url: str):
-    engine = create_engine(url, future=True)
+    is_sqlite = url.startswith("sqlite")
+    engine = create_engine(url, future=True, connect_args={"timeout": 60} if is_sqlite else {})
+    if is_sqlite:
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_pragmas(dbapi_conn, _rec):
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA busy_timeout=60000")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.close()
+
+    event.listen(engine, "before_cursor_execute", _log_slow_query_before)
+    event.listen(engine, "after_cursor_execute", _log_slow_query_after)
     _migrate(engine)
     Base.metadata.create_all(engine)
     return sessionmaker(engine, expire_on_commit=False)
@@ -186,8 +263,16 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
         Base.metadata.create_all(dest_engine)
         conn_opts = {"isolation_level": "REPEATABLE READ"} if source_engine.url.get_backend_name() == "postgresql" else {}
         with source_engine.connect().execution_options(**conn_opts) as src, dest_engine.begin() as out:
+            present = set(inspect(src).get_table_names())
             for table in Base.metadata.sorted_tables:
-                result = src.execute(table.select()).mappings()
+                if table.name in {"document_description", "entity_synonym"} and table.name not in present:
+                    continue
+                if table.name == "document":
+                    columns = {column["name"] for column in inspect(src).get_columns(table.name)}
+                    result = src.execute(table.select().with_only_columns(
+                        *(column for column in table.c if column.name in columns))).mappings()
+                else:
+                    result = src.execute(table.select()).mappings()
                 while batch := result.fetchmany(500):
                     out.execute(table.insert(), [dict(row) for row in batch])
         dest_engine.dispose()
@@ -273,15 +358,25 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
         Base.metadata.create_all(archive_engine)
         tables = Base.metadata.sorted_tables
         with source_engine.begin() as source_conn:
+            present = set(inspect(source_conn).get_table_names())
             with archive_engine.begin() as archive_conn:
                 for table in tables:
-                    result = source_conn.execute(table.select()).mappings()
+                    if table.name in {"document_description", "entity_synonym"} and table.name not in present:
+                        continue
+                    if table.name == "document":
+                        columns = {column["name"] for column in inspect(source_conn).get_columns(table.name)}
+                        result = source_conn.execute(table.select().with_only_columns(
+                            *(column for column in table.c if column.name in columns))).mappings()
+                    else:
+                        result = source_conn.execute(table.select()).mappings()
                     while batch := result.fetchmany(500):
                         archive_conn.execute(table.insert(), [dict(row) for row in batch])
 
             archive_engine.dispose()
             temp_path.replace(archive_path)
             for table in reversed(tables):
+                if table.name == "document_description" and table.name not in present:
+                    continue
                 source_conn.execute(delete(table))
     finally:
         archive_engine.dispose()

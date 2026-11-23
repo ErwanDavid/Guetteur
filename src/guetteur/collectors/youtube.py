@@ -57,13 +57,12 @@ class YoutubeCollector(Collector):
             return datetime.strptime(entry["upload_date"], "%Y%m%d").replace(tzinfo=timezone.utc)
         return None
 
-    @staticmethod
-    def _transcript(video_id: str) -> str:
+    def _transcript(self, video_id: str) -> str:
         if not video_id:
             return ""
         try:
             from youtube_transcript_api import YouTubeTranscriptApi
-            segs = YouTubeTranscriptApi().fetch(video_id)
+            segs = YouTubeTranscriptApi().fetch(video_id, languages=self.source.transcript_languages)
             return " ".join(s.text for s in segs)
         except Exception:
             log.warning("failed to fetch transcript for video %s", video_id, exc_info=True)

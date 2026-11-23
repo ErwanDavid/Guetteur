@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block body %}
+<style>.md h1,.md h2,.md h3,.md h4{margin:1rem 0 .4rem;color:#fff}.md h1{font-size:1.3rem}.md h2{font-size:1.15rem}.md h3{font-size:1.05rem}
+.md p,.md li{margin:.4rem 0}.md ul,.md ol{padding-left:1.4rem}.md blockquote{margin:.5rem 0;padding:.1rem .8rem;border-left:3px solid #334052;color:#aab5c5}
+.md code{background:#263047;padding:0 .3rem;border-radius:4px}.md table{border-collapse:collapse}.md th,.md td{border:1px solid #334052;padding:.2rem .5rem}
+.export-link{display:inline-block;margin:.15rem 0 .4rem;padding:.3rem .6rem;border:1px solid #52708c;border-radius:4px;background:#1b2a38;color:#d9edff;text-decoration:none}.export-link:hover{background:#263d50}</style>
+<form><select name="source"><option value="">all sources</option>{% for x in sources %}<option {{'selected' if x==source}}>{{x}}</option>{% endfor %}</select><button>Filter</button></form>
+{% for r in rows %}<div class="card">
+<h3 style="margin:.2rem 0">{{r.source_id}} <span class="meta">last {{r.document_ids|length}} articles, {{r.created_at.strftime('%Y-%m-%d %H:%M')}}, {{r.model}}</span></h3>
+<a href="/corpus/{{r.id}}/export" class="export-link" download>Export wiki page</a>
+{% if lang != 'en' and tr.get(r.id) %}<div class="md">{{tr[r.id]|markdown}}</div>
+<details><summary class="meta">Original</summary><div class="md">{{r.text|markdown}}</div></details>
+{% else %}<div class="md">{{r.text|markdown}}</div>{% endif %}
+<details><summary class="meta">Articles</summary>{% for i in r.document_ids %}<a href="/doc/{{i}}">{{i}}</a> {% endfor %}</details>
+</div>{% else %}<p class="meta">No source summaries yet. Run <code>guetteur corpus-summarise &lt;source&gt;</code>.</p>{% endfor %}
+{% endblock %}

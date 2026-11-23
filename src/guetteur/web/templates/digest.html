@@ -1,15 +1,21 @@
 {% extends "base.html" %}{% block body %}
 <form>
- <select name="hours">{% for h in [6,12,24,72,168,720] %}<option value="{{h}}" {{'selected' if h==hours}}>last {{h}}h</option>{% endfor %}</select>
+ <select name="hours">{% for h in [0,6,12,24,48,72,168,720] %}<option value="{{h}}" {{'selected' if h==hours}}>{{'any time' if h==0 else 'last ' ~ h ~ 'h'}}</option>{% endfor %}</select>
  <select name="source"><option value="">all sources</option>{% for x in sources %}<option {{'selected' if x==source}}>{{x}}</option>{% endfor %}</select>
  <label>min strangeness <input type="number" name="min_strangeness" min="0" max="10" value="{{min_strangeness}}" style="width:3.5rem"></label>
  <label>min relevance <input type="number" name="min_relevance" min="0" max="10" value="{{min_relevance}}" style="width:3.5rem"></label>
+ <label><input type="checkbox" name="starred" value="true" {{'checked' if starred}}> starred only</label>
  <select name="sort" aria-label="Sort"><option value="relevance" {{'selected' if sort=='relevance'}}>sort: relevance</option><option value="strangeness" {{'selected' if sort=='strangeness'}}>sort: strangeness</option><option value="latest" {{'selected' if sort=='latest'}}>sort: latest</option><option value="published" {{'selected' if sort=='published'}}>sort: published date</option><option value="fetched" {{'selected' if sort=='fetched'}}>sort: fetched date</option></select>
  <input name="q" placeholder="search" value="{{q}}"><button>Filter</button>
 </form>
 <p class="meta">{{stats.documents}} documents, {{stats.pending}} awaiting summary, {{stats.unextracted}} awaiting extraction, {{stats.entities}} entities — {{rows|length}} shown{% if topic %} — topic: {{topic}} (<a href="/?hours={{hours}}&sort={{sort}}">clear</a>){% endif %}</p>
+<details><summary class="meta">Model and prompt versions</summary>
 <p class="meta">Summary models: {% if model_versions.summary %}{% for item in model_versions.summary %}{{item.model}} / {{item.version}} ({{item.count}}){% if not loop.last %} · {% endif %}{% endfor %}{% else %}none{% endif %}<br>
+Translation models: {% if model_versions.translation %}{% for item in model_versions.translation %}{{item.model}} / {{item.version}} ({{item.count}}){% if not loop.last %} · {% endif %}{% endfor %}{% else %}none{% endif %}<br>
+Source summary models: {% if model_versions.corpus_summary %}{% for item in model_versions.corpus_summary %}{{item.model}} / {{item.version}} ({{item.count}}){% if not loop.last %} · {% endif %}{% endfor %}{% else %}none{% endif %}<br>
+Source summary translations: {% if model_versions.corpus_translation %}{% for item in model_versions.corpus_translation %}{{item.model}} / {{item.version}} ({{item.count}}){% if not loop.last %} · {% endif %}{% endfor %}{% else %}none{% endif %}<br>
 Extraction models: {% if model_versions.extraction %}{% for item in model_versions.extraction %}{{item.model}} / {{item.version}} ({{item.count}}){% if not loop.last %} · {% endif %}{% endfor %}{% else %}none{% endif %}</p>
+</details>
 <div class="grid">
 {% for d, sm in rows %}
 <div class="card">
@@ -17,7 +23,7 @@ Extraction models: {% if model_versions.extraction %}{% for item in model_versio
   <div class="score-chip relevance-chip"><span class="score-label">Relevance</span><strong>{{sm.relevance}}</strong></div>
   {% if sm.strangeness is not none %}<div class="score-chip strangeness-chip"><span class="alien-mark" aria-hidden="true">👽</span><span class="score-label">Strangeness</span><strong>{{sm.strangeness}}</strong></div>{% endif %}
  </div>{% endif %}
- <a href="/doc/{{d.id}}"><b>{{tr.get(d.id, {}).get('title') or d.title or d.url}}</b></a>
+ <div class="article-heading"><form class="star-form" method="post" action="/doc/{{d.id}}/star?next={{ (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) | urlencode }}"><button class="star-button" type="submit" aria-pressed="{{'true' if d.starred else 'false'}}" aria-label="{{'Unstar' if d.starred else 'Star'}} article" title="{{'Unstar' if d.starred else 'Star'}} article">{{ ('&#9733;' if d.starred else '&#9734;') | safe }}</button></form><a href="/doc/{{d.id}}"><b>{{tr.get(d.id, {}).get('title') or d.title or d.url}}</b></a></div>
  <div class="meta">{{d.source_id}} · {{d.kind}} · {% if d.published_at %}published {{d.published_at.strftime('%Y-%m-%d %H:%M')}} · {% endif %}fetched {{d.fetched_at.strftime('%Y-%m-%d %H:%M')}} · <a href="{{d.url}}">original</a></div>
  {% if entities_by_doc.get(d.id) %}<div class="meta">Entities: {% for entity_type, name, entity_id in entities_by_doc[d.id][:10] %}<a class="tag" href="/entity/{{entity_id}}">{{entity_type|lower}}: {{name}}</a>{% endfor %}{% if entities_by_doc[d.id]|length > 10 %}<span>and {{entities_by_doc[d.id]|length - 10}} more</span>{% endif %}</div>{% endif %}
  {% if sm %}<p>{{tr.get(d.id, {}).get('summary') or sm.data.summary}}</p>
@@ -27,6 +33,9 @@ Extraction models: {% if model_versions.extraction %}{% for item in model_versio
  </form>
 </div>{% endfor %}
 </div>
-<h3>Sources</h3>
-<table class="meta">{% for st in states %}<tr><td>{{st.id}}</td><td>{{st.last_status}}</td><td>{{st.last_run.strftime('%m-%d %H:%M') if st.last_run}}</td><td>{{st.items_total}} items</td><td class="err">{{st.last_error or ''}}</td></tr>{% endfor %}</table>
+<nav class="pagination" aria-label="Article pages">
+ {% if previous_url %}<a rel="prev" href="{{previous_url}}">Previous</a>{% endif %}
+ <span class="meta">Page {{page}} of {{pages}} · {{total}} articles</span>
+ {% if next_url %}<a rel="next" href="{{next_url}}">Next</a>{% endif %}
+</nav>
 {% endblock %}

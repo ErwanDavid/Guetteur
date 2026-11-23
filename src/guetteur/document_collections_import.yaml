@@ -1,0 +1,57 @@
+storage:
+  url: sqlite:////home/erwan/GIT/Guetteur/guetteur_live.sqlite3
+document_collections:
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/majestic-documents/documents-dated-prior-to-1948/
+    kind: report
+    source: MJ12_prior-to-1948
+    tags: [majestic]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/majestic-documents/documents-dated-1948-1959/
+    kind: report
+    source: MJ12_1948-1959
+    tags: [majestic]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/majestic-documents/documents-dated-1960-1969/
+    kind: report
+    source: MJ12_1960-1969
+    tags: [majestic]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/majestic-documents/documents-dated-1970-present/
+    kind: report
+    source: MJ12_1970-present
+    tags: [majestic]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/official-ufo-documents/nicap-publications/
+    kind: report
+    source: NICAP
+    tags: [majestic]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/official-ufo-documents/national-archives-records-administration/
+    kind: report
+    source: MJ12_NARA
+    tags: [majestic, NARA]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/official-ufo-documents/freedom-of-information-act/
+    kind: report
+    source: FOIA
+    tags: [majestic, FOIA]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/official-ufo-documents/british-public-records-office/
+    kind: report
+    source: MJ12_BPRO
+    tags: [majestic, BPRO]
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/official-ufo-documents/truman-library-archives/
+    kind: report
+    source: MJ12_TLA
+    tags: [majestic, truman library]

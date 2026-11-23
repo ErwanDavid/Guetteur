@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <h2>{{e.name}} <span class="tag">{{e.type}}</span></h2>
 {% if e.aliases %}<p class="meta">aka {{e.aliases|join(', ')}}</p>{% endif %}
+{% if synonyms %}<h4>Synonyms</h4><ul>{% for synonym in synonyms %}<li>{{synonym.name}} <form action="/entity/{{e.id}}/synonyms/{{synonym.id}}/remove" method="post" style="display:inline"><button type="submit">Remove synonym</button></form></li>{% endfor %}</ul>{% endif %}
 {% if e.attrs %}<p class="meta">{{e.attrs}}</p>{% endif %}
 <p><a href="/graph?entity={{e.id}}&depth=1">Open in graph</a> · <a href="/graph?entity={{e.id}}&depth=2">2 hops</a></p>
 <h4>Relations</h4><ul>{% for r in rels %}<li><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>

@@ -16,6 +16,10 @@ a{color:#7cb7ff}.card{background:#181d27;border-radius:8px;padding:.8rem 1rem;ma
 .s-hi{background:#b33}.s-mid{background:#b80}.s-lo{background:#356}
 form{display:flex;gap:.5rem;flex-wrap:wrap}input,select{background:#181d27;color:#dde;border:1px solid #334;padding:.3rem;border-radius:4px}
 button{background:#263047;color:#dde;border:1px solid #445;padding:.35rem .6rem;border-radius:4px;cursor:pointer}.danger{background:#512a32;border-color:#82404a}
+.star-button{display:grid;place-items:center;width:2.2rem;height:2.2rem;padding:0;font-size:1.4rem;line-height:1;color:#9da7b7}
+.star-button[aria-pressed="true"]{color:#ffd36b}
+.star-button:focus-visible{outline:2px solid #ffd36b;outline-offset:2px}
+.article-heading{display:flex;align-items:center;gap:.65rem;min-width:0}.article-heading h2{margin:.5rem 0}.article-heading a{min-width:0;overflow-wrap:anywhere}
 .err{color:#f88}
 #cy{height:72vh;background:#12161f;border-radius:8px}#side{position:sticky;top:1rem}
 .legend span{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin:0 .25rem 0 .6rem}
@@ -28,14 +32,17 @@ header h1 a{display:inline-flex;align-items:center;gap:.35rem}
 .help-mark{display:grid;place-items:center;width:1.8rem;height:1.8rem;border-radius:50%;background:#9ed2ff;color:#142331;font-size:1.25rem;font-weight:800;line-height:1}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}.grid .card{margin:0;display:flex;flex-direction:column}
 .grid .card form{margin-top:auto;padding-top:.5rem}
+.grid .card .star-form{margin:0;padding:0;flex:none}
 @media(max-width:800px){.grid{grid-template-columns:1fr}}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.2rem;align-items:start}
 @media(max-width:900px){.cols{grid-template-columns:1fr}}details{margin-top:.4rem}
 </style></head><body><header><h1><a href="/" style="text-decoration:none"><img class="brand-logo" src="/static/logo.png" alt="" aria-hidden="true">Guetteur</a></h1>
 <select aria-label="View" onchange="location.href=this.value">
  <option value="/" {{'selected' if section=='articles'}}>Articles</option>
+ <option value="/sources" {{'selected' if section=='sources'}}>Source status</option>
  <option value="/entities" {{'selected' if section=='entities'}}>Entities &amp; relations</option>
  <option value="/graph" {{'selected' if section=='graph'}}>Graph</option>
+ <option value="/corpus" {{'selected' if section=='corpus'}}>Source summary</option>
 </select><select aria-label="Language" style="margin-left:auto" onchange="location.href='/lang/'+this.value+'?next='+encodeURIComponent(location.pathname+location.search)">
  {% set cur = request.cookies.get('lang','en') %}<option value="en" {{'selected' if cur!='fr'}}>English</option><option value="fr" {{'selected' if cur=='fr'}}>Français</option>
 </select><a class="help-link" style="margin-left:0" href="/help" aria-label="Help"><span class="help-mark" aria-hidden="true">?</span><span>Help</span></a></header>{% block body %}{% endblock %}</body></html>

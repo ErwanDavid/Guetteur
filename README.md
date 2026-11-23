@@ -126,6 +126,40 @@ page is stored as a new version. A failing URL is reported and does not stop the
 Point `library:` in `config.yaml` at other files or folders (relative to the config
 directory); `guetteur run` imports them at startup and then hourly.
 
+### Import document collections
+
+For Majestic Documents listing pages, add collections to `config.yaml`:
+
+```yaml
+document_collections:
+  - type: majestic_documents
+    pages:
+      - https://majesticdocuments.com/documents/majestic-documents/documents-dated-prior-to-1948/
+    kind: report
+    source: MJ12_prior-to-1948
+    tags: [majestic]
+```
+
+Run `guetteur import-collections` to import all configured collections, or
+`guetteur import-collections --source MJ12_prior-to-1948` for one source ID.
+To keep collections in a separate file, run
+`guetteur import-collections -c path/to/collections.yaml`. The file is merged
+over `config.yaml` (or `GUETTEUR_CONFIG`): its settings override the main
+configuration, while omitted settings, including the database and keywords, are
+inherited. An explicitly overridden relative database path is resolved from the
+collection file's directory; an inherited path is resolved from the main config's
+directory. `GUETTEUR_DB_URL` overrides both. The command displays the database it
+will use before importing.
+Use `--refresh` to download known PDFs again. These collections are imported
+manually, not by the daemon. The source ID is assigned to new documents; an
+already imported PDF retains its existing source ID, while each listing page's
+description is stored separately and shown with a link to that page. Descriptions
+do not replace PDF text or the generated summary. Re-importing updates changed
+descriptions. When a PDF has no extractable text, its source description is used
+as the document text for AI summary and entity extraction, and is labelled as
+such on the document page. PDFs without text or a description still fail; OCR is
+not currently performed. Check the source's terms before republishing descriptions.
+
 ### Summarize pending documents
 
 ```bash
@@ -229,6 +263,18 @@ guetteur extract --limit 10          # add --force to redo processed documents
 
 See [Entity and relation extraction](#entity-and-relation-extraction).
 
+### Add inferred `IS_A` relations
+
+```bash
+guetteur add_is_a
+```
+
+The command sorts entity names from shortest to longest. For each longer name
+that contains a shorter name, it adds an `IS_A` relation from the longer entity
+to the shorter entity. For example, it adds `Encelade surface --IS_A--> Encelade`.
+Generated relations are attached to the earliest document that mentions the
+longer entity. Re-running the command does not create duplicates.
+
 ### Command help
 
 ```bash
@@ -236,6 +282,7 @@ guetteur --help
 guetteur fetch --help
 guetteur status
 guetteur archive-reset --help
+guetteur add_is_a --help
 ```
 
 `guetteur status` checks the web service at the configured host and port, then runs a database
@@ -263,6 +310,8 @@ guetteur --debug fetch aaro
   `max_items` above 15 uses yt-dlp to list older uploads from the channel.
 - `storage.url` selects the database. The `GUETTEUR_DB_URL` environment variable,
   when set, overrides the value in the config file.
+- `web.main_page_limit` sets the maximum number of article cards shown on the
+  main page (default: `20`).
 - The selected `llm_*` profile's `base_url`, `model`, `system_prompt`, and
   `api_key_env` configure summarization.
 - Sources can be disabled with `enabled: false`.
@@ -279,6 +328,14 @@ OBSERVATION, OBJECT, PROGRAM, DOCUMENT, EVENT) and relations (WITNESSED, REPORTE
 TESTIFIED_BEFORE, ...). Output is validated: unknown types, predicates or ids are dropped, and a
 relation is kept only if its `evidence` quote appears verbatim in the document. Entities are
 merged across documents by type plus normalised name/alias. Browse them at `/entities`.
+
+On the entities page, select two or more entities of the same type, choose the
+target in the merge menu, and select **Merge selected**. The target's page combines
+their documents and relations; the graph combines their nodes. The original entities
+and references remain intact, with links stored separately in `entity_synonym`.
+Remove an individual link from the target's **Synonyms** list to separate it again.
+The `recalculate-entity` command requires these links to be removed first because it
+rebuilds the entity table.
 
 Summary and extraction track their state independently (`summary_status`, `extract_status`:
 pending / done / failed / skipped), so either can be re-run. Each task can use its own
@@ -318,7 +375,8 @@ the header switches between three sections:
   documents mentioning them) and relations on the right (subject, predicate, object, fact /
   claim / denial label, confidence, evidence quote and a link to the document). Filter by entity
   type, relation type or name; filtering by type or name also limits the relations to those
-  involving the matching entities. The relation list shows the latest 200. `/entity/{id}` shows
+  involving the matching entities on the current page. Entity and relation lists show 50 items
+  per page, with separate navigation. `/entity/{id}` shows
   one entity's relations and documents.
 
 - **Graph** (`/graph`): an interactive [Cytoscape.js](https://js.cytoscape.org/) graph of the

@@ -2,11 +2,15 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import typer
+from sqlalchemy import func
 from .config import load_config
-from .db import archive_and_reset, export_to_sqlite, make_session_factory, restore_from_sqlite
+from .collections import import_collections
+from .db import Entity, Mention, Relation, archive_and_reset, export_to_sqlite, make_session_factory, restore_from_sqlite
+from .entity_recalculate import recalculate_entities
 from .ingest import run_source
 from .library import import_library
 from .llm.extract import extract_pending
+from .llm.corpus import corpus_summarise, translate_corpus_summaries
 from .llm.summarise import summarise_pending
 from .llm.translate import translate_pending
 from .logging_config import configure_logging
@@ -89,6 +93,31 @@ def import_docs(
         raise typer.Exit(1)
 
 
+@app.command("import-collections")
+def import_collections_command(
+    ctx: typer.Context,
+    source: str = typer.Option(None, "--source", help="Import only the collection with this source ID."),
+    refresh: bool = typer.Option(False, "--refresh", help="Download already stored documents again."),
+    config: str = Cfg,
+):
+    """Import configured document collection pages and their source descriptions."""
+    _setup(ctx.obj["debug"])
+    from sqlalchemy.engine import make_url
+    cfg = load_config(overlay=config)
+    cfg.llm_verbose = cfg.llm_verbose or STATE["llm_verbose"]
+    typer.echo(f"database: {make_url(cfg.storage.url).render_as_string(hide_password=True)}")
+    try:
+        result = import_collections(cfg, make_session_factory(cfg.storage.url), source, refresh)
+    except ValueError as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{result['new']} new, {result['updated']} updated, {result['unchanged']} unchanged")
+    for url, error in result["failed"]:
+        typer.echo(f"FAILED {url}: {error}", err=True)
+    if result["failed"]:
+        raise typer.Exit(1)
+
+
 @app.command()
 def summarise(ctx: typer.Context, limit: int = 20, config: str = Cfg):
     """Summarise pending documents with the LLM."""
@@ -111,6 +140,70 @@ def translate(
     cfg = _cfg(config)
     n = translate_pending(cfg, make_session_factory(cfg.storage.url), lang, limit or None, force=force)
     typer.echo(f"{n} translated")
+
+
+@app.command("corpus-summarise")
+def corpus_summarise_command(
+    ctx: typer.Context,
+    source: str = typer.Argument(..., help="Source id."),
+    limit: int = typer.Option(40, "--limit", min=1, help="Number of most recent articles to include."),
+    config: str = Cfg,
+):
+    """Write a chronological overview of the latest articles of a source and store it."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    try:
+        row = corpus_summarise(cfg, make_session_factory(cfg.storage.url), source, limit)
+    except Exception as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"Corpus summary {row.id} stored ({len(row.document_ids)} articles)")
+
+
+@app.command("translate-corpus-summary")
+def translate_corpus_summary_command(
+    ctx: typer.Context,
+    source: str = typer.Argument(None, help="Source id; default: all sources."),
+    lang: str = typer.Option("fr", "--lang", help="Target language code."),
+    force: bool = typer.Option(False, help="Re-translate corpus summaries that already have a translation"),
+    config: str = Cfg,
+):
+    """Translate stored corpus summaries and store the translations."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    n = translate_corpus_summaries(cfg, make_session_factory(cfg.storage.url), source, lang, force=force)
+    typer.echo(f"{n} translated")
+
+
+@app.command("report_llm")
+def report_llm(
+    directory: Path = typer.Option(Path("logs"), "--dir", help="Directory containing the LLM log files."),
+):
+    """Total LLM tokens per day, model and task, from logs/*.json and logs/*.jsonl."""
+    import json
+    from collections import defaultdict
+    totals = defaultdict(lambda: [0, 0, 0, 0])  # calls, prompt, completion, total tokens
+    for path in sorted([*directory.glob("*.json"), *directory.glob("*.jsonl")]):
+        for line in path.read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or "ts" not in rec or "latency_s" not in rec:
+                continue
+            usage = rec.get("usage") or {}
+            t = totals[(str(rec["ts"])[:10], rec.get("model", "?"), rec.get("task", "?"))]
+            prompt, completion = usage.get("prompt_tokens") or 0, usage.get("completion_tokens") or 0
+            t[0] += 1
+            t[1] += prompt
+            t[2] += completion
+            t[3] += usage.get("total_tokens") or prompt + completion
+    if not totals:
+        typer.echo(f"No LLM log records found in {directory}")
+        return
+    typer.echo(f"{'day':<10}  {'model':<40}  {'task':<14}  {'calls':>6}  {'prompt':>10}  {'completion':>10}  {'total':>10}")
+    for (day, model, task), (n, p, c, tot) in sorted(totals.items()):
+        typer.echo(f"{day:<10}  {model:<40}  {task:<14}  {n:>6}  {p:>10}  {c:>10}  {tot:>10}")
 
 
 @app.command()
@@ -221,9 +314,9 @@ def status(config: str = Cfg):
         typer.echo("summary: " + ", ".join(f"{name}={count}" for name, count in data["summary"].items()))
         typer.echo("extraction: " + ", ".join(f"{name}={count}" for name, count in data["extraction"].items()))
         versions = data["model_versions"]
-        for task in ("summary", "extraction"):
+        for task in ("summary", "extraction", "translation", "corpus_summary", "corpus_translation"):
             distribution = ", ".join(
-                f"{item['model']} / {item['version']}={item['count']}" for item in versions[task]
+                f"{item['model']} / {item['version']}={item['count']}" for item in versions.get(task, [])
             ) or "none"
             typer.echo(f"{task} models: {distribution}")
     except Exception as e:
@@ -254,3 +347,72 @@ def extract(
     _setup(ctx.obj["debug"])
     cfg = _cfg(config)
     typer.echo(f"{extract_pending(cfg, make_session_factory(cfg.storage.url), limit, force=force)} extracted")
+
+
+@app.command("recalculate-entity")
+def recalculate_entity(
+    ctx: typer.Context,
+    config: str = Cfg,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Rebuild without prompting."),
+):
+    """Rebuild entities from document mentions, removing aliases created by fusion."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    if not yes:
+        typer.confirm(
+            "Rebuild the entity table from mentions and remap relation references?",
+            abort=True,
+        )
+    with make_session_factory(cfg.storage.url)() as s:
+        old_count, new_count = recalculate_entities(s)
+        s.commit()
+    typer.echo(f"Recalculated entity table: {old_count} -> {new_count} entities; aliases removed.")
+
+
+@app.command("add_is_a")
+def add_is_a(
+    ctx: typer.Context,
+    config: str = Cfg,
+):
+    """Add IS_A relations where one entity name contains another entity name."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    with make_session_factory(cfg.storage.url)() as s:
+        entities = sorted(s.query(Entity).all(), key=lambda entity: (len(entity.name), entity.name.casefold(), entity.id))
+        existing_pairs = {
+            (subject_id, object_id)
+            for subject_id, object_id in s.query(Relation.subject_id, Relation.object_id)
+            .filter(Relation.predicate == "IS_A")
+        }
+        document_ids = {
+            entity_id: document_id
+            for entity_id, document_id in s.query(Mention.entity_id, func.min(Mention.document_id))
+            .group_by(Mention.entity_id)
+        }
+        created = 0
+        for object_entity in entities:
+            object_name = object_entity.name.casefold()
+            if not object_name:
+                continue
+            for subject_entity in entities:
+                if len(subject_entity.name) <= len(object_entity.name):
+                    continue
+                if object_name not in subject_entity.name.casefold():
+                    continue
+                pair = (subject_entity.id, object_entity.id)
+                document_id = document_ids.get(subject_entity.id)
+                if pair in existing_pairs or document_id is None:
+                    continue
+                s.add(Relation(
+                    document_id=document_id,
+                    subject_id=subject_entity.id,
+                    predicate="IS_A",
+                    object_id=object_entity.id,
+                    evidence=f"Derived from entity name containment: {subject_entity.name} contains {object_entity.name}.",
+                    confidence=1.0,
+                    asserted_as="fact",
+                ))
+                existing_pairs.add(pair)
+                created += 1
+        s.commit()
+    typer.echo(f"Added {created} IS_A relations.")

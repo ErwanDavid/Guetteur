@@ -1,10 +1,13 @@
 {% extends "base.html" %}{% block body %}
-<h2>{{(t and t.get('title')) or d.title}}</h2>
+<div class="article-heading"><form method="post" action="/doc/{{d.id}}/star"><button class="star-button" type="submit" aria-pressed="{{'true' if d.starred else 'false'}}" aria-label="{{'Unstar' if d.starred else 'Star'}} article" title="{{'Unstar' if d.starred else 'Star'}} article">{{ ('&#9733;' if d.starred else '&#9734;') | safe }}</button></form><h2>{{(t and t.get('title')) or d.title}}</h2></div>
 <div class="meta">{{d.source_id}} · {{d.kind}} · {{d.published_at or d.fetched_at}} · <a href="{{d.url}}">original</a></div>
 {% if d.tags %}<p class="meta">Tags: {% for tag in d.tags %}<span class="tag">{{tag}}</span>{% endfor %}</p>{% endif %}
 <form method="post" action="/doc/{{d.id}}/delete" onsubmit="return confirm('Delete this document and its summary? This cannot be undone.');">
 <button class="danger" type="submit">Delete document</button>
 </form>
+{% for description in descriptions %}<div class="card"><h4>Source description</h4>
+<p class="meta"><a href="{{description.source_url}}">Source page</a> · {{description.fetched_at}}</p>
+<div style="white-space:pre-wrap">{{description.text}}</div></div>{% endfor %}
 {% if sm %}<div class="card"><span class="score s-mid" title="relevance">{{sm.relevance}}</span>{% if sm.strangeness is not none %}<span class="score s-mid" title="strangeness">👽{{sm.strangeness}}</span> <span class="meta">strangeness{% if sm.data.get('strangeness_reasons') %}: {{(t.get('strangeness_reasons') if t and t.get('strangeness_reasons') else sm.data.strangeness_reasons)|join(', ')}}{% endif %}</span>{% endif %}
 <p>{{(t and t.get('summary')) or sm.data.summary}}</p>
 {% if key_points %}<ul>{% for k in key_points %}<li>{{k}}</li>{% endfor %}</ul>{% endif %}
@@ -17,9 +20,9 @@
 {% if summary_failed %}<span class="err">Summary failed; see the logs.</span>{% endif %}</p>
 <form method="post" action="/doc/{{d.id}}/summarise"><button type="submit" onclick="this.textContent='Summarising…';">Summarise now</button></form></div>{% endif %}
 {% if d.extract_status == 'done' %}<div class="card"><h4>Entities ({{mentions|length}})</h4>
-<table class="meta"><thead><tr><th>Type</th><th>Entity</th></tr></thead><tbody>
-{% for m in mentions %}<tr><td>{{m.entity.type}}</td><td><a href="/entity/{{m.entity.id}}">{{m.entity.name}}</a></td></tr>
-{% else %}<tr><td colspan="2">No entities detected</td></tr>{% endfor %}
+<table class="meta"><thead><tr><th>Type</th><th>Entity</th><th>Articles</th></tr></thead><tbody>
+{% for m in mentions %}<tr><td>{{m.entity.type}}</td><td><a href="/entity/{{m.entity.id}}">{{m.entity.name}}</a></td><td>{{mention_counts.get(m.entity_id, 0)}}</td></tr>
+{% else %}<tr><td colspan="3">No entities detected</td></tr>{% endfor %}
 </tbody></table>
 <h4>Relations ({{rels|length}}){% if rels %} <small><a href="/graph?doc={{d.id}}">view as graph</a></small>{% endif %}</h4><ul>{% for r in rels %}<li><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a> <span class="meta">[{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}”</span></li>{% endfor %}</ul>
 <p class="meta">{{d.extract_model}} / {{d.extract_prompt_version}}</p>
@@ -28,5 +31,6 @@
 <p class="meta">Not extracted yet (status: {{d.extract_status}}{% if d.extract_attempts %}, {{d.extract_attempts}} attempt(s){% endif %}).
 {% if extract_failed %}<span class="err">Extraction failed; see the logs.</span>{% endif %}</p>
 <form method="post" action="/doc/{{d.id}}/extract"><button type="submit" onclick="this.textContent='Extracting…';">Extract now</button></form></div>{% endif %}
-<details><summary>Extracted text ({{d.content_text|length}} chars)</summary><pre style="white-space:pre-wrap">{{d.content_text}}</pre></details>
+{% if d.content_origin == 'source_description' %}<p class="meta">No text was extracted from the PDF. Analysis uses the source description below instead.</p>{% endif %}
+<details><summary>{{'Source description used for analysis' if d.content_origin == 'source_description' else 'Extracted text'}} ({{d.content_text|length}} chars)</summary><pre style="white-space:pre-wrap">{{d.content_text}}</pre></details>
 {% endblock %}

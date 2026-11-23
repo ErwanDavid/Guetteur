@@ -11,13 +11,15 @@ REPO_PROMPTS = Path(__file__).resolve().parents[2] / "prompts"  # fallback for e
 
 class Source(BaseModel):
     id: str
-    type: Literal["rss", "html_list", "youtube_channel"]
+    type: Literal["rss", "html_list", "youtube_channel", "war_pursue"]
     url: str | None = None
     channel_id: str | None = None
     interval_minutes: int | None = None
     max_items: int | None = Field(default=None, gt=0)
     link_pattern: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
     transcript: bool = False
+    transcript_languages: list[str] = Field(default_factory=lambda: ["en-US", "en", "fr"])
     enabled: bool = True
 
 
@@ -83,6 +85,15 @@ class Defaults(BaseModel):
 class Web(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8000
+    main_page_limit: int = Field(default=20, gt=0)
+
+
+class DocumentCollection(BaseModel):
+    type: Literal["majestic_documents"]
+    pages: list[str] = Field(min_length=1)
+    source: str = Field(min_length=1, max_length=100, pattern=r".*\S.*")
+    kind: str = Field(default="report", max_length=20)
+    tags: list[str] = Field(default_factory=list)
 
 
 class Config(BaseModel):
@@ -93,10 +104,12 @@ class Config(BaseModel):
     tasks: dict[str, Task] = Field(default_factory=dict)  # summary / extract: endpoint + model + prompt
     llm_log: str = "logs/llm.jsonl"
     llm_verbose: bool = False
+    TIME_WAIT_SEC: float = Field(default=0, ge=0)
     defaults: Defaults = Defaults()
     web: Web = Web()
     sources: list[Source] = Field(default_factory=list)
     library: list[str] = Field(default_factory=lambda: ["documents.yaml"])  # curated-document files or folders
+    document_collections: list[DocumentCollection] = Field(default_factory=list)
     base_dir: Path = Field(default=Path("."), exclude=True)  # directory of the config file
 
     def resolve_prompt(self, name: str) -> str:
@@ -114,10 +127,14 @@ class Config(BaseModel):
     def task(self, name: str) -> tuple[Task, LLMProfile]:
         """Resolve a task to (settings, endpoint+model). Unset fields fall back to the `llm:` block."""
         defaults = {"summary": dict(prompt="summary.v2.md"),
-                    "extract": dict(prompt="extract.v1.md", max_input_chars=20000, batch_size=10)}
+                    "extract": dict(prompt="extract.v1.md", max_input_chars=20000, batch_size=10),
+                    "corpus_summary": dict(prompt="corpus-summary.v1.md", max_input_chars=120000, batch_size=1)}
         if name not in defaults:
             raise KeyError(name)
         t = self.tasks.get(name) or Task()
+        if name == "corpus_summary":  # inherit endpoint/model from the summary task unless set
+            base = self.tasks.get("summary") or Task()
+            t = t.model_copy(update={k: getattr(base, k) for k in ("endpoint", "model") if getattr(t, k) is None})
         upd = {k: v for k, v in defaults[name].items() if getattr(t, k) is None}
         if name == "summary" and t.prompt is None and t.prompt_text is None and self.llm.system_prompt:
             upd = {k: v for k, v in upd.items() if k != "prompt"}
@@ -138,9 +155,16 @@ class Config(BaseModel):
         return t, profile
 
 
-def load_config(path: str | Path | None = None) -> Config:
+def load_config(path: str | Path | None = None, overlay: str | Path | None = None) -> Config:
     path = Path(path or os.environ.get("GUETTEUR_CONFIG", "config.yaml"))
-    data = yaml.safe_load(path.read_text()) or {}
+    data = _flatten(yaml.safe_load(path.read_text()) or {})
+    db_base_dir = path.resolve().parent
+    if overlay and Path(overlay).resolve() != path.resolve():
+        overlay_path = Path(overlay)
+        overlay_data = yaml.safe_load(overlay_path.read_text()) or {}
+        if isinstance(overlay_data.get("storage"), dict) and "url" in overlay_data["storage"]:
+            db_base_dir = overlay_path.resolve().parent
+        data = _merge_config(data, _flatten(overlay_data))
     selected_llm = data.get("llm")
     if isinstance(selected_llm, str):
         if not selected_llm.startswith("llm_"):
@@ -155,8 +179,39 @@ def load_config(path: str | Path | None = None) -> Config:
         cfg.llm_verbose = True
     if url := os.environ.get("GUETTEUR_DB_URL"):
         cfg.storage.url = url
-    cfg.storage.url = _normalise_db_url(cfg.storage.url, cfg.base_dir)
+        db_base_dir = cfg.base_dir
+    cfg.storage.url = _normalise_db_url(cfg.storage.url, db_base_dir)
     return cfg
+
+
+def _merge_config(base: dict, overlay: dict) -> dict:
+    result = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge_config(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _flatten(data: dict) -> dict:
+    """Map the sectioned layout (storage / sources / tasks) onto the flat Config fields; flat files pass through."""
+    data = dict(data)
+    if isinstance(data.get("sources"), dict):
+        src = dict(data.pop("sources"))
+        if "items" in src:
+            data["sources"] = src["items"]
+        if "keywords" in src:
+            data["keywords"] = src["keywords"]
+        if "defaults" in src:
+            data["defaults"] = src["defaults"]
+    if isinstance(data.get("storage"), dict) and "llm_log" in data["storage"]:
+        data["storage"] = dict(data["storage"])
+        data["llm_log"] = data["storage"].pop("llm_log")
+    if isinstance(data.get("tasks"), dict) and "endpoints" in data["tasks"]:
+        data["tasks"] = dict(data["tasks"])
+        data["endpoints"] = data["tasks"].pop("endpoints")
+    return data
 
 
 def _normalise_db_url(url: str, base_dir: Path) -> str:

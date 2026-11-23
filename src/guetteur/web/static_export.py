@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from ..db import Document, Entity, Mention, Relation, Summary
+from ..db import Document, Entity, EntitySynonym, Mention, Relation, Summary
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = (
@@ -63,6 +63,8 @@ def export_website(Session, directory: str | Path) -> Path:
             for summary in session.scalars(select(Summary)).all()
         }
         entities = session.scalars(select(Entity).order_by(Entity.type, Entity.name)).all()
+        canonical_ids = {synonym.entity_id: synonym.target_id for synonym in session.scalars(select(EntitySynonym))}
+        entities_by_id = {entity.id: entity for entity in entities}
         entity_data = {
             entity.id: {
                 "id": entity.id,
@@ -71,17 +73,22 @@ def export_website(Session, directory: str | Path) -> Path:
                 "aliases": entity.aliases or [],
                 "document_ids": set(),
             }
-            for entity in entities
+            for entity in entities if entity.id not in canonical_ids
         }
+        for source_id, target_id in canonical_ids.items():
+            entity_data[target_id]["aliases"] = sorted(set(
+                entity_data[target_id]["aliases"] + [entities_by_id[source_id].name] + (entities_by_id[source_id].aliases or [])
+            ))
         doc_entities: dict[int, dict[int, dict]] = {}
         for mention, entity in session.execute(
             select(Mention, Entity).join(Entity, Entity.id == Mention.entity_id)
         ).all():
-            entity_data[entity.id]["document_ids"].add(mention.document_id)
-            doc_entities.setdefault(mention.document_id, {})[entity.id] = {
-                "id": entity.id,
-                "type": entity.type,
-                "name": entity.name,
+            target_entity = entities_by_id[canonical_ids.get(entity.id, entity.id)]
+            entity_data[target_entity.id]["document_ids"].add(mention.document_id)
+            doc_entities.setdefault(mention.document_id, {})[target_entity.id] = {
+                "id": target_entity.id,
+                "type": target_entity.type,
+                "name": target_entity.name,
             }
 
         documents_json = []
@@ -122,15 +129,15 @@ def export_website(Session, directory: str | Path) -> Path:
                 "document_id": relation.document_id,
                 "document_title": doc_titles.get(relation.document_id, ""),
                 "subject": {
-                    "id": relation.subject.id,
-                    "type": relation.subject.type,
-                    "name": relation.subject.name,
+                    "id": canonical_ids.get(relation.subject_id, relation.subject_id),
+                    "type": entities_by_id[canonical_ids.get(relation.subject_id, relation.subject_id)].type,
+                    "name": entities_by_id[canonical_ids.get(relation.subject_id, relation.subject_id)].name,
                 },
                 "predicate": relation.predicate,
                 "object": {
-                    "id": relation.object.id,
-                    "type": relation.object.type,
-                    "name": relation.object.name,
+                    "id": canonical_ids.get(relation.object_id, relation.object_id),
+                    "type": entities_by_id[canonical_ids.get(relation.object_id, relation.object_id)].type,
+                    "name": entities_by_id[canonical_ids.get(relation.object_id, relation.object_id)].name,
                 },
                 "evidence": relation.evidence,
                 "confidence": relation.confidence,

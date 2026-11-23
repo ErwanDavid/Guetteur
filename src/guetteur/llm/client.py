@@ -25,21 +25,34 @@ class LLMClient:
         self.system = system or self.task.load_prompt()
         mode = getattr(self.profile, "response_format", "auto")
         self._modes = _AUTO_ORDER if mode == "auto" else [mode]
+        self._called = False
 
-    def _create(self, messages):
+    def _request(self, **kwargs):
+        if self._called and self.name in ("summary", "extract") and self.cfg.TIME_WAIT_SEC:
+            time.sleep(self.cfg.TIME_WAIT_SEC)
+        self._called = True
+        return self.client.chat.completions.create(**kwargs)
+
+    def _create(self, messages, json_mode: bool = True):
         """Call the API; in auto mode, fall back when the server rejects the response_format."""
+        if not json_mode:
+            return self._request(
+                model=self.profile.model, temperature=0.1, messages=messages)
         while True:
             fmt = _FORMATS[self._modes[0]]
             kw = {"response_format": fmt} if fmt else {}
             try:
-                return self.client.chat.completions.create(
+                return self._request(
                     model=self.profile.model, temperature=0.1, messages=messages, **kw)
             except BadRequestError as e:
                 if len(self._modes) == 1 or "response_format" not in str(e):
                     raise
                 self._modes = self._modes[1:]  # remembered for later calls
 
-    def chat_json(self, user: str, doc_id: int | None = None) -> str:
+    def chat_text(self, user: str, doc_id: int | None = None) -> str:
+        return self.chat_json(user, doc_id, json_mode=False)
+
+    def chat_json(self, user: str, doc_id: int | None = None, json_mode: bool = True) -> str:
         messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
         t0 = time.time()
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "task": self.name, "doc_id": doc_id,
@@ -47,7 +60,7 @@ class LLMClient:
         if self.cfg.llm_verbose:
             rec["request"] = messages
         try:
-            resp = self._create(messages)
+            resp = self._create(messages, json_mode)
             out = resp.choices[0].message.content or ""
             rec["usage"] = getattr(resp, "usage", None) and resp.usage.model_dump()
             if self.cfg.llm_verbose:

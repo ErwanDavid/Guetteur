@@ -28,7 +28,9 @@ class Collector:
     def __init__(self, source: Source, cfg: Config):
         self.source, self.cfg = source, cfg
         self.client = httpx.Client(
-            headers={"User-Agent": cfg.defaults.user_agent}, timeout=30, follow_redirects=True
+            headers={"User-Agent": cfg.defaults.user_agent, **source.headers},
+            timeout=30,
+            follow_redirects=True,
         )
 
     def fetch(self) -> list[RawItem]:

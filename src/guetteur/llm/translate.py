@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+import sys
 from sqlalchemy import select
 from ..config import Config
 from ..db import Document, Summary, Translation
@@ -89,7 +90,9 @@ def translate_pending(cfg: Config, Session, lang: str = "fr", limit: int | None 
             stmt = stmt.limit(limit)
         for d in s.scalars(stmt).all():
             try:
+                log.debug("translating doc %s", d.id)
                 _translate_doc(llm, s, d, lang)
+                log.info("translated doc %s", d.id)
                 done += 1
             except Exception:
                 log.exception("translation failed for doc %s", d.id)

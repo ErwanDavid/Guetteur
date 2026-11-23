@@ -1,15 +1,24 @@
 from __future__ import annotations
 import logging
+import re
+from html import escape
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
+from urllib.parse import parse_qs, urlencode
+import markdown
+from markupsafe import Markup
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal, or_, select, union_all, update
+from sqlalchemy.orm import aliased, selectinload
 from ..config import Config
-from ..db import Document, Entity, Mention, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
+from ..db import CorpusSummary, CorpusTranslation, Document, Entity, EntitySynonym, Mention, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
+from ..entity_synonyms import entity_group_ids, merge_entities
+from ..library import LibraryEntry, import_entries, require_public_http_url
 from ..llm.extract import EntityType, Predicate, extract_by_id
 from ..llm.summarise import summarise_by_id
 from ..llm.translate import translate_by_id
@@ -20,6 +29,37 @@ TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 LANGS = {"en": "English", "fr": "Français"}
 
 
+def render_markdown(text: str) -> Markup:
+    """Markdown to HTML; raw HTML in the input is escaped and only http(s)/mailto/relative links survive."""
+    html = markdown.markdown(escape(text or "", quote=False), extensions=["extra", "sane_lists"])
+    html = re.sub(r'(href|src)="\s*(?!https?:|mailto:|/|#)[^"]*"', r'\1="#"', html, flags=re.IGNORECASE)
+    return Markup(html)
+
+
+TEMPLATES.env.filters["markdown"] = render_markdown
+
+
+def count_entity_references(text: str, names_by_entity: dict[int, set[str]]) -> dict[int, int]:
+    entities_by_name: dict[str, set[int]] = {}
+    for entity_id, names in names_by_entity.items():
+        for name in names:
+            normalized = name.strip().casefold()
+            if normalized:
+                entities_by_name.setdefault(normalized, set()).add(entity_id)
+    if not entities_by_name:
+        return {}
+
+    alternatives = "|".join(
+        re.escape(name) for name in sorted(entities_by_name, key=len, reverse=True)
+    )
+    pattern = re.compile(rf"(?<!\w)(?P<name>{alternatives})(?!\w)", re.IGNORECASE)
+    counts: dict[int, int] = {}
+    for match in pattern.finditer(text):
+        for entity_id in entities_by_name.get(match.group("name").casefold(), ()):
+            counts[entity_id] = counts.get(entity_id, 0) + 1
+    return counts
+
+
 def current_lang(request: Request) -> str:
     lang = request.cookies.get("lang", "en")
     return lang if lang in LANGS else "en"
@@ -28,19 +68,29 @@ def current_lang(request: Request) -> str:
 def build_graph(s, entity: int | None = None, depth: int = 1, doc: int | None = None, type: str | None = None,
                 q: str | None = None, predicate: str | None = None, limit: int = 60) -> dict:
     """Return {nodes, edges} for Cytoscape. Scope: one entity's neighbourhood, one document, or the top-N overview."""
+    synonyms = {link.entity_id: link.target_id for link in s.scalars(select(EntitySynonym))}
+
+    def canonical(entity_id):
+        return synonyms.get(entity_id, entity_id)
+
+    def members(ids):
+        return set(ids) | {source for source, target in synonyms.items() if target in ids}
+
+    entity = canonical(entity) if entity else None
     rq = select(Relation)
     if predicate:
         rq = rq.where(Relation.predicate == predicate)
     if entity:
         ids, frontier = {entity}, {entity}
         for _ in range(max(1, min(depth, 3))):
-            rels = s.scalars(rq.where(or_(Relation.subject_id.in_(frontier), Relation.object_id.in_(frontier)))).all()
-            frontier = {x for r in rels for x in (r.subject_id, r.object_id)} - ids
+            expanded = members(frontier)
+            rels = s.scalars(rq.where(or_(Relation.subject_id.in_(expanded), Relation.object_id.in_(expanded)))).all()
+            frontier = {canonical(x) for r in rels for x in (r.subject_id, r.object_id)} - ids
             ids |= frontier
             if not frontier or len(ids) > 300:
                 break
     elif doc:
-        ids = {x for r in s.scalars(rq.where(Relation.document_id == doc)).all() for x in (r.subject_id, r.object_id)}
+        ids = {canonical(x) for r in s.scalars(rq.where(Relation.document_id == doc)).all() for x in (r.subject_id, r.object_id)}
     else:
         n_rel = func.count(Relation.id)
         cand = (select(Entity.id).join(Relation, or_(Relation.subject_id == Entity.id, Relation.object_id == Entity.id)))
@@ -50,19 +100,24 @@ def build_graph(s, entity: int | None = None, depth: int = 1, doc: int | None = 
             cand = cand.where(Entity.name.ilike(f"%{q}%"))
         if predicate:
             cand = cand.where(Relation.predicate == predicate)
-        ids = set(s.scalars(cand.group_by(Entity.id).order_by(n_rel.desc()).limit(max(1, min(limit, 300)))).all())
+        ids = {canonical(eid) for eid in s.scalars(cand.group_by(Entity.id).order_by(n_rel.desc()).limit(max(1, min(limit, 300)))).all()}
     if not ids:
         return {"nodes": [], "edges": []}
-    rels = s.scalars(rq.where(Relation.subject_id.in_(ids), Relation.object_id.in_(ids))).all()
-    docs = dict(s.execute(select(Mention.entity_id, func.count(func.distinct(Mention.document_id)))
-                          .where(Mention.entity_id.in_(ids)).group_by(Mention.entity_id)).all())
+    expanded = members(ids)
+    rels = s.scalars(rq.where(Relation.subject_id.in_(expanded), Relation.object_id.in_(expanded))).all()
+    documents_by_entity: dict[int, set[int]] = {}
+    for entity_id, document_id in s.execute(select(Mention.entity_id, Mention.document_id).where(Mention.entity_id.in_(expanded))):
+        documents_by_entity.setdefault(canonical(entity_id), set()).add(document_id)
     nodes = [{"data": {"id": f"e{e.id}", "eid": e.id, "label": e.name, "type": e.type,
-                       "docs": docs.get(e.id, 0), "aliases": e.aliases or [], "focus": e.id == entity}}
+                       "docs": len(documents_by_entity.get(e.id, set())), "aliases": e.aliases or [], "focus": e.id == entity}}
              for e in s.scalars(select(Entity).where(Entity.id.in_(ids))).all()]
     edges: dict[tuple, dict] = {}
     for r in rels:
-        e = edges.setdefault((r.subject_id, r.predicate, r.object_id), {"data": {
-            "id": f"r{r.id}", "source": f"e{r.subject_id}", "target": f"e{r.object_id}", "label": r.predicate,
+        subject_id, object_id = canonical(r.subject_id), canonical(r.object_id)
+        if subject_id == object_id:
+            continue
+        e = edges.setdefault((subject_id, r.predicate, object_id), {"data": {
+            "id": f"r{r.id}", "source": f"e{subject_id}", "target": f"e{object_id}", "label": r.predicate,
             "asserted": set(), "evidence": []}})
         e["data"]["asserted"].add(r.asserted_as)
         e["data"]["evidence"].append({"quote": r.evidence, "doc": r.document_id, "confidence": r.confidence,
@@ -128,7 +183,30 @@ def model_version_counts(s) -> dict[str, list[dict]]:
         return [{"model": model, "version": version, "count": count}
                 for model, version, count in rows]
 
-    return {"summary": records(summaries), "extraction": records(extractions)}
+    def lang_records(rows):
+        return [{"model": f"{lang}: {model}", "version": version, "count": count}
+                for lang, model, version, count in rows]
+
+    translations = s.execute(
+        select(Translation.lang, Translation.model, Translation.prompt_version, func.count(Translation.id))
+        .group_by(Translation.lang, Translation.model, Translation.prompt_version)
+        .order_by(Translation.lang, Translation.model, Translation.prompt_version)
+    ).all()
+    corpus = s.execute(
+        select(CorpusSummary.model, CorpusSummary.prompt_version, func.count(CorpusSummary.id))
+        .group_by(CorpusSummary.model, CorpusSummary.prompt_version)
+        .order_by(CorpusSummary.model, CorpusSummary.prompt_version)
+    ).all()
+    corpus_translations = s.execute(
+        select(CorpusTranslation.lang, CorpusTranslation.model, CorpusTranslation.prompt_version,
+               func.count(CorpusTranslation.id))
+        .group_by(CorpusTranslation.lang, CorpusTranslation.model, CorpusTranslation.prompt_version)
+        .order_by(CorpusTranslation.lang, CorpusTranslation.model, CorpusTranslation.prompt_version)
+    ).all()
+
+    return {"summary": records(summaries), "extraction": records(extractions),
+            "translation": lang_records(translations), "corpus_summary": records(corpus),
+            "corpus_translation": lang_records(corpus_translations)}
 
 
 def create_app(cfg: Config, Session) -> FastAPI:
@@ -138,6 +216,18 @@ def create_app(cfg: Config, Session) -> FastAPI:
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/import")
+    def index_url(url: str, refresh: bool = False):
+        try:
+            url = require_public_http_url(url)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        entry = LibraryEntry(url=url, title=url[:200], kind="web")
+        res = import_entries(cfg, Session, [entry], refresh=refresh)
+        if res["failed"]:
+            raise HTTPException(502, res["failed"][0][1])
+        return {"url": url, **{k: res[k] for k in ("new", "updated", "unchanged")}}
 
     @app.get("/status")
     def status(request: Request):
@@ -189,15 +279,19 @@ def create_app(cfg: Config, Session) -> FastAPI:
         return RedirectResponse("/static/logo.png")
 
     @app.get("/")
-    def digest(request: Request, hours: int = 12, min_relevance: int = 0, min_strangeness: int = 0, source: str | None = None,
-               q: str | None = None, topic: str | None = None, sort: str = "published"):
+    def digest(request: Request, hours: int = 0, page: int = 1, min_relevance: int = 0, min_strangeness: int = 0,
+               source: str | None = None, q: str | None = None, topic: str | None = None, sort: str = "published",
+               starred: bool = False):
         sort = sort if sort in ("relevance", "strangeness", "latest", "published", "fetched") else "relevance"
+        hours = max(0, hours)
+        page = max(1, page)
         lang = current_lang(request)
-        since = utcnow() - timedelta(hours=hours)
+        since = utcnow() - timedelta(hours=hours) if hours > 0 else None
         with Session() as s:
             stmt = (select(Document, Summary).outerjoin(Summary, Summary.document_id == Document.id)
-                    .where(Document.fetched_at >= since)
                     )
+            if since:
+                stmt = stmt.where(Document.fetched_at >= since)
             latest = func.coalesce(Document.published_at, Document.fetched_at).desc()
             if sort == "latest":
                 stmt = stmt.order_by(latest, Document.id.desc())
@@ -213,6 +307,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 stmt = stmt.order_by(func.coalesce(Summary.relevance, -1).desc(), latest, Document.id.desc())
             if source:
                 stmt = stmt.where(Document.source_id == source)
+            if starred:
+                stmt = stmt.where(Document.starred.is_(True))
             if min_relevance:
                 stmt = stmt.where(Summary.relevance >= min_relevance)
             if min_strangeness:
@@ -220,8 +316,21 @@ def create_app(cfg: Config, Session) -> FastAPI:
             if q:
                 like = f"%{q}%"
                 stmt = stmt.where(or_(Document.title.ilike(like), Document.content_text.ilike(like)))
-            rows = [(d, sm) for d, sm in s.execute(stmt).all()
-                    if not topic or (sm and topic in sm.data.get("topics", []))]
+            page_size = cfg.web.main_page_limit
+            if topic:
+                matching_rows = [(d, sm) for d, sm in s.execute(stmt).all()
+                                 if sm and topic in sm.data.get("topics", [])]
+                total = len(matching_rows)
+                pages = max(1, (total + page_size - 1) // page_size)
+                page = min(page, pages)
+                start = (page - 1) * page_size
+                rows = matching_rows[start:start + page_size]
+            else:
+                total = s.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+                pages = max(1, (total + page_size - 1) // page_size)
+                page = min(page, pages)
+                stmt = stmt.limit(page_size).offset((page - 1) * page_size)
+                rows = s.execute(stmt).all()
             entities_by_doc: dict[int, list[tuple[str, str, int]]] = {}
             tr: dict[int, dict] = {}
             if rows and lang != "en":
@@ -229,28 +338,69 @@ def create_app(cfg: Config, Session) -> FastAPI:
                     Translation.lang == lang, Translation.document_id.in_([d.id for d, _ in rows])))}
             if rows:
                 doc_ids = [d.id for d, _ in rows]
+                original_entity = aliased(Entity)
                 entity_rows = s.execute(
-                    select(Mention.document_id, Entity.type, Entity.name, Entity.id)
-                    .join(Entity, Entity.id == Mention.entity_id)
+                    select(Mention.document_id, Mention.surface, Entity.type, Entity.name,
+                           Entity.id, Entity.aliases, original_entity.name, original_entity.aliases)
+                    .join(original_entity, original_entity.id == Mention.entity_id)
+                    .outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id)
+                    .join(Entity, Entity.id == func.coalesce(EntitySynonym.target_id, Mention.entity_id))
                     .where(Mention.document_id.in_(doc_ids))
                 ).all()
-                for doc_id, entity_type, name, entity_id in entity_rows:
-                    entities_by_doc.setdefault(doc_id, []).append((entity_type, name, entity_id))
-                for entities in entities_by_doc.values():
-                    entities[:] = sorted(set(entities), key=lambda e: (e[0].casefold(), e[1].casefold()))
+                mentions_by_doc: dict[int, dict[int, dict]] = {}
+                for doc_id, surface, entity_type, name, entity_id, aliases, original_name, original_aliases in entity_rows:
+                    entity = mentions_by_doc.setdefault(doc_id, {}).setdefault(entity_id, {
+                        "type": entity_type, "name": name, "surfaces": set(),
+                    })
+                    entity["surfaces"].update([surface, name, original_name, *(aliases or []), *(original_aliases or [])])
+                docs_by_id = {document.id: document for document, _ in rows}
+                for doc_id, entities in mentions_by_doc.items():
+                    document = docs_by_id[doc_id]
+                    article_text = f"{document.title or ''}\n{document.content_text or ''}"
+                    reference_counts = count_entity_references(
+                        article_text,
+                        {entity_id: entity["surfaces"] for entity_id, entity in entities.items()},
+                    )
+                    entities_by_doc[doc_id] = [
+                        (entity["type"], entity["name"], entity_id,
+                         reference_counts.get(entity_id, 0))
+                        for entity_id, entity in entities.items()
+                    ]
+                for doc_id, entities in entities_by_doc.items():
+                    entities_by_doc[doc_id] = [
+                        (entity_type, name, entity_id)
+                        for entity_type, name, entity_id, _ in sorted(
+                            entities, key=lambda e: (-e[3], e[0].casefold(), e[1].casefold())
+                        )
+                    ]
             stats = {
                 "documents": s.scalar(select(func.count(Document.id))),
                 "pending": s.scalar(select(func.count(Document.id)).where(Document.summary_status != "done")),
                 "unextracted": s.scalar(select(func.count(Document.id)).where(Document.extract_status.in_(["pending", "failed"]))),
                 "entities": s.scalar(select(func.count(Entity.id))),
             }
+            sources = s.scalars(select(Document.source_id).distinct().order_by(Document.source_id)).all()
             model_versions = model_version_counts(s)
-            states = s.scalars(select(SourceState).order_by(SourceState.id)).all()
+        page_params = dict(request.query_params)
+        page_params["hours"] = str(hours)
+
+        def page_url(target: int) -> str:
+            return f"/?{urlencode({**page_params, 'page': target})}"
+
         return TEMPLATES.TemplateResponse(request, "digest.html", {
             "section": "articles", "lang": lang, "tr": tr, "rows": rows, "entities_by_doc": entities_by_doc,
-            "stats": stats, "states": states, "model_versions": model_versions, "hours": hours,
+            "stats": stats, "model_versions": model_versions, "hours": hours, "page": page, "pages": pages,
+            "total": total, "previous_url": page_url(page - 1) if page > 1 else None,
+            "next_url": page_url(page + 1) if page < pages else None,
             "min_relevance": min_relevance, "min_strangeness": min_strangeness, "sort": sort, "source": source, "q": q or "", "topic": topic,
-            "sources": [x.id for x in cfg.sources]})
+            "starred": starred, "sources": sources})
+
+    @app.get("/sources")
+    def sources(request: Request):
+        with Session() as s:
+            states = s.scalars(select(SourceState).order_by(SourceState.id)).all()
+        return TEMPLATES.TemplateResponse(request, "sources.html", {
+            "section": "sources", "states": states})
 
     @app.get("/doc/{doc_id}")
     def doc(request: Request, doc_id: int, extract_failed: int = 0, summary_failed: int = 0, translate_failed: int = 0):
@@ -259,49 +409,192 @@ def create_app(cfg: Config, Session) -> FastAPI:
             if not d:
                 raise HTTPException(404)
             sm = d.summary
+            descriptions = list(d.descriptions)
             lang = current_lang(request)
             t = s.scalar(select(Translation).where(Translation.document_id == doc_id, Translation.lang == lang)) \
                 if sm and lang != "en" else None
             tdata = t.data if t else None
-            mentions = s.scalars(select(Mention).where(Mention.document_id == doc_id)).all()
-            for m in mentions:
-                m.entity
+            canonical_id = func.coalesce(EntitySynonym.target_id, Mention.entity_id)
+            document_entity_ids = (select(canonical_id).select_from(Mention)
+                                   .outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id)
+                                   .where(Mention.document_id == doc_id))
+            canonical_entities = s.scalars(select(Entity).where(Entity.id.in_(document_entity_ids))).all()
+            mentions = [SimpleNamespace(entity=entity, entity_id=entity.id) for entity in canonical_entities]
+            mention_counts = dict(s.execute(
+                select(canonical_id, func.count(func.distinct(Mention.document_id)))
+                .outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id)
+                .where(canonical_id.in_([m.entity_id for m in mentions]))
+                .group_by(canonical_id)
+            ).all()) if mentions else {}
+            mentions.sort(key=lambda m: (-mention_counts.get(m.entity_id, 0), m.entity.name.casefold()))
             rels = s.scalars(select(Relation).where(Relation.document_id == doc_id)).all()
             for r in rels:
                 r.subject, r.object
         key_points = normalize_key_points((tdata or sm.data).get("key_points", [])) if sm else []
         return TEMPLATES.TemplateResponse(
-            request, "doc.html", {"section": "articles", "lang": lang, "t": tdata, "d": d, "sm": sm, "key_points": key_points, "mentions": mentions, "rels": rels,
+            request, "doc.html", {"section": "articles", "lang": lang, "t": tdata, "d": d, "sm": sm, "descriptions": descriptions, "key_points": key_points, "mentions": mentions, "mention_counts": mention_counts, "rels": rels,
             "extract_failed": bool(extract_failed), "summary_failed": bool(summary_failed),
             "translate_failed": bool(translate_failed)}
         )
 
+    @app.get("/corpus")
+    def corpus(request: Request, source: str | None = "war-ufo-pursue-r1"):
+        lang = current_lang(request)
+        with Session() as s:
+            stmt = select(CorpusSummary)
+            if source:
+                stmt = stmt.where(CorpusSummary.source_id == source)
+            stmt = stmt.order_by(CorpusSummary.created_at.desc(), CorpusSummary.id.desc()).limit(50)
+            rows = s.scalars(stmt).all()
+            tr = {}
+            if rows and lang != "en":
+                tr = {t.corpus_summary_id: t.text for t in s.scalars(select(CorpusTranslation).where(
+                    CorpusTranslation.lang == lang, CorpusTranslation.corpus_summary_id.in_([r.id for r in rows])))}
+            sources = s.scalars(select(CorpusSummary.source_id).distinct().order_by(CorpusSummary.source_id)).all()
+        return TEMPLATES.TemplateResponse(request, "corpus.html", {
+            "section": "corpus", "rows": rows, "tr": tr, "lang": lang, "source": source, "sources": sources})
+
+    @app.get("/corpus/{summary_id}/export")
+    def export_corpus_summary(request: Request, summary_id: int):
+        with Session() as s:
+            summary = s.get(CorpusSummary, summary_id)
+            if not summary:
+                raise HTTPException(404)
+            lang = current_lang(request)
+            translation = s.scalar(select(CorpusTranslation).where(
+                CorpusTranslation.corpus_summary_id == summary_id,
+                CorpusTranslation.lang == lang,
+            )) if lang != "en" else None
+            documents_by_id = {
+                document.id: document
+                for document in s.scalars(select(Document).where(
+                    Document.id.in_(summary.document_ids or [])
+                )).all()
+            }
+            documents = [documents_by_id[doc_id] for doc_id in summary.document_ids or []
+                         if doc_id in documents_by_id]
+
+        displayed_text = translation.text if translation else summary.text
+        content = render_markdown(displayed_text)
+        original = (
+            f'<details><summary>Original summary</summary><div class="wiki-content">'
+            f'{render_markdown(summary.text)}</div></details>'
+            if translation else ""
+        )
+        article_links = ""
+        for document in documents:
+            label = escape(document.title or document.url)
+            if re.match(r"^https?://", document.url, flags=re.IGNORECASE):
+                label = f'<a href="{escape(document.url, quote=True)}">{label}</a>'
+            article_links += (
+                f'<li>{label} <span class="meta">{escape(document.source_id)}</span></li>'
+            )
+        article_links = article_links or "<li>No source articles are available.</li>"
+        title = f"{summary.source_id} source summary"
+        filename = re.sub(r"[^A-Za-z0-9._-]+", "-", summary.source_id).strip("-") or "source-summary"
+        html = f'''<!doctype html>
+<html lang="{escape(lang)}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(title)}</title><style>
+:root{{color-scheme:light;--ink:#202a33;--muted:#66727d;--line:#d7dee3;--paper:#fff;--wash:#f3f6f7;--link:#176b78}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--wash);color:var(--ink);font:16px/1.65 Georgia,"Times New Roman",serif}}
+header,main,footer{{width:min(900px,calc(100% - 2rem));margin-inline:auto}}
+header{{padding:1.6rem 0 .8rem;border-bottom:1px solid var(--line);font:14px/1.4 system-ui,sans-serif;color:var(--muted)}}
+main{{padding:2rem 0}}article{{background:var(--paper);border:1px solid var(--line);padding:clamp(1.2rem,4vw,2.7rem)}}
+h1,h2{{font-family:system-ui,sans-serif;line-height:1.2}}h1{{font-size:2rem;margin:.2rem 0 .5rem;overflow-wrap:anywhere}}
+h2{{font-size:1.15rem;border-bottom:1px solid var(--line);padding-bottom:.45rem;margin:2.2rem 0 .8rem}}
+.meta{{color:var(--muted);font:13px/1.5 system-ui,sans-serif}}a{{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}}
+.wiki-content h1,.wiki-content h2,.wiki-content h3{{font-family:system-ui,sans-serif;line-height:1.3}}
+.wiki-content img{{max-width:100%;height:auto}}.wiki-content table{{border-collapse:collapse;max-width:100%;overflow:auto;display:block}}
+.wiki-content th,.wiki-content td{{border:1px solid var(--line);padding:.35rem .6rem;text-align:left}}
+li{{margin:.35rem 0}}details{{margin-top:1.2rem}}summary{{cursor:pointer;color:var(--link);font-family:system-ui,sans-serif}}
+footer{{padding:0 0 2rem}}@media print{{body{{background:white}}article{{border:0;padding:0}}header,footer{{width:100%}}}}
+</style></head><body><header>Guetteur <span aria-hidden="true">/</span> Source summary</header>
+<main><article><h1>{escape(title)}</h1>
+<p class="meta">{len(documents)} articles · {summary.created_at.strftime('%Y-%m-%d %H:%M')} · {escape(summary.model)} / {escape(summary.prompt_version)}</p>
+<section class="wiki-content">{content}</section>{original}
+<section><h2>Source articles</h2><ul>{article_links}</ul></section>
+</article></main><footer class="meta">Exported from Guetteur.</footer></body></html>'''
+        return HTMLResponse(
+            html,
+            headers={"Content-Disposition": f'attachment; filename="{filename}-{summary_id}.html"'},
+        )
+
     @app.get("/entities")
     def entities(request: Request, type: str | None = None, q: str | None = None,
-                 predicate: str | None = None):
+                 predicate: str | None = None, page: int = 1, relation_page: int = 1):
+        page = max(1, page)
+        relation_page = max(1, relation_page)
+        page_size = 50
         with Session() as s:
-            n_docs = func.count(func.distinct(Mention.document_id))
-            stmt = (select(Entity, n_docs.label("n")).outerjoin(Mention, Mention.entity_id == Entity.id)
-                    .group_by(Entity.id).order_by(n_docs.desc(), Entity.name).limit(500))
+            canonical_id = func.coalesce(EntitySynonym.target_id, Mention.entity_id)
+            entity_documents = union_all(
+                select(Entity.id.label("entity_id"), literal(None).label("document_id"))
+                .where(~Entity.id.in_(select(EntitySynonym.entity_id))),
+                select(canonical_id.label("entity_id"), Mention.document_id)
+                .select_from(Mention).outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id),
+            ).subquery()
+            n_docs = func.count(func.distinct(entity_documents.c.document_id))
+            stmt = (select(Entity, n_docs.label("n")).join(entity_documents, entity_documents.c.entity_id == Entity.id)
+                    .group_by(Entity.id)
+                    .order_by(n_docs.desc(), Entity.name, Entity.id)
+                    .limit(page_size + 1).offset((page - 1) * page_size))
             if type:
                 stmt = stmt.where(Entity.type == type)
             if q:
-                stmt = stmt.where(Entity.name.ilike(f"%{q}%"))
+                synonym_targets = (select(EntitySynonym.target_id).join(Entity, Entity.id == EntitySynonym.entity_id)
+                                   .where(Entity.name.ilike(f"%{q}%")))
+                stmt = stmt.where(or_(Entity.name.ilike(f"%{q}%"), Entity.id.in_(synonym_targets)))
             rows = s.execute(stmt).all()
-            rstmt = select(Relation).order_by(Relation.id.desc()).limit(200)
+            has_next = len(rows) > page_size
+            rows = rows[:page_size]
+            rstmt = (select(Relation).options(selectinload(Relation.subject), selectinload(Relation.object))
+                     .order_by(Relation.id.desc()).limit(page_size + 1).offset((relation_page - 1) * page_size))
             if predicate:
                 rstmt = rstmt.where(Relation.predicate == predicate)
             if type or q:
                 ids = [e.id for e, _ in rows]
+                ids += list(s.scalars(select(EntitySynonym.entity_id).where(EntitySynonym.target_id.in_(ids))))
                 rstmt = rstmt.where(or_(Relation.subject_id.in_(ids), Relation.object_id.in_(ids)))
             rels = s.scalars(rstmt).all()
-            for r in rels:
-                r.subject, r.object
+            has_next_relation = len(rels) > page_size
+            rels = rels[:page_size]
+        def page_url(**params) -> str:
+            return f"/entities?{urlencode({**dict(request.query_params), **params})}"
+
         predicates = list(get_args(Predicate))
         types = list(get_args(EntityType))
         return TEMPLATES.TemplateResponse(request, "entities.html", {
             "section": "entities", "rows": rows, "rels": rels, "types": types, "type": type,
-            "predicates": predicates, "predicate": predicate, "q": q or ""})
+            "predicates": predicates, "predicate": predicate, "q": q or "", "page": page,
+            "previous_url": page_url(page=page - 1, relation_page=1) if page > 1 else None,
+            "next_url": page_url(page=page + 1, relation_page=1) if has_next else None,
+            "relation_page": relation_page,
+            "previous_relation_url": page_url(relation_page=relation_page - 1) if relation_page > 1 else None,
+            "next_relation_url": page_url(relation_page=relation_page + 1) if has_next_relation else None})
+
+    @app.post("/entities/merge")
+    async def merge_entity_selection(request: Request):
+        try:
+            form = parse_qs((await request.body()).decode("utf-8"))
+            selected = [int(value) for value in form.get("entity_ids", [])]
+            target_id = int(form.get("target_id", [""])[0])
+            with Session() as s:
+                merge_entities(s, selected, target_id)
+                s.commit()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return RedirectResponse(f"/entity/{target_id}", status_code=303)
+
+    @app.post("/entity/{entity_id}/synonyms/{synonym_id}/remove")
+    def remove_synonym(entity_id: int, synonym_id: int):
+        with Session() as s:
+            synonym = s.get(EntitySynonym, synonym_id)
+            if not synonym or synonym.target_id != entity_id:
+                raise HTTPException(404)
+            s.delete(synonym)
+            s.commit()
+        return RedirectResponse(f"/entity/{entity_id}", status_code=303)
 
     @app.get("/api/graph")
     def api_graph(entity: int | None = None, depth: int = 1, doc: int | None = None, type: str | None = None,
@@ -330,17 +623,21 @@ def create_app(cfg: Config, Session) -> FastAPI:
             e = s.get(Entity, entity_id)
             if not e:
                 raise HTTPException(404)
+            target_id, group_ids = entity_group_ids(s, entity_id)
+            if target_id != entity_id:
+                return RedirectResponse(f"/entity/{target_id}", status_code=303)
+            synonyms = s.scalars(select(Entity).where(Entity.id.in_(group_ids[1:])).order_by(Entity.name)).all()
             # IN-subquery rather than DISTINCT: Postgres cannot compare json columns (document.tags)
             docs = s.scalars(select(Document)
-                             .where(Document.id.in_(select(Mention.document_id).where(Mention.entity_id == entity_id)))
+                             .where(Document.id.in_(select(Mention.document_id).where(Mention.entity_id.in_(group_ids))))
                              .order_by(Document.published_at.desc().nullslast())).all()
-            rels = s.scalars(select(Relation).where(or_(Relation.subject_id == entity_id,
-                                                        Relation.object_id == entity_id))).all()
+            rels = s.scalars(select(Relation).where(or_(Relation.subject_id.in_(group_ids),
+                                                        Relation.object_id.in_(group_ids)))).all()
             for r in rels:
                 r.subject, r.object
             related = related_entities(s, entity_id)
         return TEMPLATES.TemplateResponse(request, "entity.html", {"section": "entities", "e": e, "docs": docs, "rels": rels,
-                                                                   "related": related})
+                                                                   "related": related, "synonyms": synonyms})
 
     @app.post("/doc/{doc_id}/extract")
     def extract_doc(doc_id: int):
@@ -365,6 +662,17 @@ def create_app(cfg: Config, Session) -> FastAPI:
         except KeyError:
             raise HTTPException(404)
         return RedirectResponse(f"/doc/{doc_id}" + ("" if ok else "?translate_failed=1"), status_code=303)
+
+    @app.post("/doc/{doc_id}/star")
+    def star_doc(doc_id: int, next: str | None = None):
+        with Session() as s:
+            result = s.execute(update(Document).where(Document.id == doc_id).values(starred=~Document.starred))
+            if result.rowcount == 0:
+                raise HTTPException(404)
+            s.commit()
+        if not next or not next.startswith("/") or next.startswith("//") or "\\" in next:
+            next = f"/doc/{doc_id}"
+        return RedirectResponse(next, status_code=303)
 
     @app.post("/doc/{doc_id}/delete")
     def delete_doc(doc_id: int):

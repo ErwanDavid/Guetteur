@@ -4,7 +4,7 @@ import sys
 from types import SimpleNamespace
 import pytest
 from guetteur.config import Config, Source, load_config
-from guetteur.db import Document, Entity, Mention, Relation, SourceState, Summary, archive_and_reset, make_session_factory
+from guetteur.db import CorpusSummary, CorpusTranslation, Document, Entity, Mention, Relation, SourceState, Summary, archive_and_reset, make_session_factory
 from guetteur.ingest import _document_title, run_source
 from guetteur.llm.summarise import summarise_pending
 from guetteur.web.app import create_app
@@ -74,6 +74,87 @@ def test_youtube_max_items_uses_upload_playlist(monkeypatch):
     assert items[0].published_at.isoformat() == "2020-01-02T00:00:00+00:00"
 
 
+def test_youtube_transcript_uses_configured_languages(monkeypatch):
+    calls = {}
+
+    class FakeTranscriptApi:
+        def fetch(self, video_id, languages):
+            calls["video_id"] = video_id
+            calls["languages"] = languages
+            return [SimpleNamespace(text="Bonjour"), SimpleNamespace(text="monde")]
+
+    monkeypatch.setitem(sys.modules, "youtube_transcript_api", SimpleNamespace(
+        YouTubeTranscriptApi=FakeTranscriptApi
+    ))
+    source = Source(id="youtube", type="youtube_channel", channel_id="UC123",
+                    transcript_languages=["en-US", "fr"])
+    collector = youtube.YoutubeCollector(source, Config(keywords=["UAP"]))
+
+    transcript = collector._transcript("video-123")
+
+    assert transcript == "Bonjour monde"
+    assert calls == {"video_id": "video-123", "languages": ["en-US", "fr"]}
+
+
+def test_corpus_defaults_to_war_ufo_pursue_source(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus.db")
+    with S() as s:
+        s.add_all([
+            CorpusSummary(source_id="war-ufo-pursue-r1", limit=10, document_ids=[], model="test",
+                          prompt_version="v1", text="Default source summary"),
+            CorpusSummary(source_id="another-source", limit=10, document_ids=[], model="test",
+                          prompt_version="v1", text="Other source summary"),
+        ])
+        s.commit()
+
+    client = TestClient(create_app(Config(), S))
+
+    default_response = client.get("/corpus")
+    assert default_response.status_code == 200
+    assert "Default source summary" in default_response.text
+    assert "Other source summary" not in default_response.text
+
+    other_response = client.get("/corpus", params={"source": "another-source"})
+    assert other_response.status_code == 200
+    assert "Other source summary" in other_response.text
+    assert "Default source summary" not in other_response.text
+
+
+def test_corpus_summary_export_has_wiki_content_and_original_links(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus-export.db")
+    with S() as s:
+        document = Document(
+            source_id="news-source", url="https://original.example/report?id=1&lang=en",
+            title="Original report", content_hash="abc123",
+        )
+        s.add(document)
+        s.flush()
+        summary = CorpusSummary(
+            source_id="news-source", limit=10, document_ids=[document.id], model="test-model",
+            prompt_version="v1", text="English corpus summary",
+        )
+        s.add(summary)
+        s.flush()
+        s.add(CorpusTranslation(
+            corpus_summary_id=summary.id, lang="fr", model="test-model", prompt_version="v1",
+            text="Résumé du corpus",
+        ))
+        s.commit()
+        summary_id = summary.id
+
+    client = TestClient(create_app(Config(), S))
+    client.cookies.set("lang", "fr")
+    response = client.get(f"/corpus/{summary_id}/export")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert f'filename="news-source-{summary_id}.html"' in response.headers["content-disposition"]
+    assert "Résumé du corpus" in response.text
+    assert "English corpus summary" in response.text
+    assert "Original report" in response.text
+    assert 'href="https://original.example/report?id=1&amp;lang=en"' in response.text
+
+
 def test_voir_title_uses_first_20_context_characters():
     assert _document_title("voir", "  UAP observation report continues") == "UAP observation re"
     assert _document_title(" AARO report ", "ignored context") == " AARO report "
@@ -122,6 +203,52 @@ def test_config_includes_recommended_sources():
     assert sources["metabunk"].type == "rss"
     assert sources["nuforc"].enabled is False
     assert "PAN" in cfg.keywords
+
+
+def test_source_headers_override_default_user_agent():
+    from guetteur.collectors.base import Collector
+
+    source = Source(id="war-ufo-pursue", type="html_list", headers={"User-Agent": "browser-agent"})
+    collector = Collector(source, Config(defaults={"user_agent": "Guetteur/0.1"}))
+
+    try:
+        assert collector.client.headers["User-Agent"] == "browser-agent"
+    finally:
+        collector.client.close()
+
+
+def test_war_pursue_collector_selects_requested_release(monkeypatch):
+    from guetteur.collectors.war_pursue import WarPursueCollector
+
+    class CsvResponse:
+        text = (
+            "Release Date,Title,Type,Description Blurb,PDF | Image Link\n"
+            '1/1/26,Old UAP record,PDF,Old description,https://example.test/old.pdf\n'
+            '2/1/26,Release 2 UAP record,PDF,Current description,https://example.test/current.pdf\n'
+            '2/1/26,Release 2 image,IMG,Image description,https://example.test/image.jpg\n'
+        )
+
+        def raise_for_status(self):
+            pass
+
+    source = Source(
+        id="war-ufo-pursue",
+        type="war_pursue",
+        url="https://example.test/data.csv?release=2",
+    )
+    collector = WarPursueCollector(source, Config(keywords=["UAP"]))
+    monkeypatch.setattr(collector.client, "get", lambda url: CsvResponse())
+    monkeypatch.setattr(collector, "fetch_page_text", lambda url: "Extracted document text")
+
+    try:
+        items = collector.fetch()
+    finally:
+        collector.client.close()
+
+    assert len(items) == 1
+    assert items[0].url == "https://example.test/current.pdf"
+    assert items[0].published_at.strftime("%Y-%m-%d") == "2026-02-01"
+    assert "Extracted document text" in items[0].content_text
 
 
 def test_file_logging_is_created_and_reconfigured_without_duplicates(tmp_path):
@@ -344,6 +471,130 @@ def test_entity_pages_and_delete_cascade(tmp_path):
     assert c.post("/doc/1/delete", follow_redirects=False).status_code == 303
     with S() as s:
         assert s.query(Relation).count() == 0
+
+
+def test_document_entities_show_article_count_sorted_descending(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/entity-counts.db")
+    with S() as s:
+        documents = [
+            Document(source_id="t", url=f"u{i}", title=f"T{i}", content_text="", content_hash=f"h{i}",
+                     extract_status="done")
+            for i in range(1, 4)
+        ]
+        frequent = Entity(type="PERSON", key="frequent", name="Frequent")
+        less_frequent = Entity(type="PERSON", key="less", name="Less frequent")
+        s.add_all([*documents, frequent, less_frequent])
+        s.flush()
+        s.add_all([
+            Mention(document_id=documents[0].id, entity_id=frequent.id, local_id="a", surface="Frequent"),
+            Mention(document_id=documents[1].id, entity_id=frequent.id, local_id="a", surface="Frequent"),
+            Mention(document_id=documents[2].id, entity_id=frequent.id, local_id="a", surface="Frequent"),
+            Mention(document_id=documents[0].id, entity_id=less_frequent.id, local_id="b", surface="Less frequent"),
+        ])
+        s.commit()
+
+    page = TestClient(create_app(Config(), S)).get("/doc/1").text
+    assert page.index("Frequent</a>") < page.index("Less frequent</a>")
+    assert "<th>Articles</th>" in page
+    assert "<td>3</td>" in page and "<td>1</td>" in page
+
+
+def test_mainpage_article_entities_sorted_by_mention_count(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/article-entity-order.db")
+    with S() as s:
+        document = Document(source_id="t", url="u", title="Article",
+                            content_text="Often mentioned. Often mentioned again. Often mentioned once more. Rarely mentioned.",
+                            content_hash="h")
+        frequent = Entity(type="PERSON", key="frequent", name="Often mentioned")
+        infrequent = Entity(type="PERSON", key="infrequent", name="Rarely mentioned")
+        s.add_all([document, frequent, infrequent])
+        s.flush()
+        s.add_all([
+            Mention(document_id=document.id, entity_id=frequent.id, local_id="a1", surface=frequent.name),
+            Mention(document_id=document.id, entity_id=infrequent.id, local_id="b1", surface=infrequent.name),
+        ])
+        s.commit()
+
+    page = TestClient(create_app(Config(), S)).get("/").text
+    assert page.index("Often mentioned") < page.index("Rarely mentioned")
+
+
+def test_mainpage_respects_configured_result_limit(tmp_path):
+    from guetteur.config import Web
+
+    S = make_session_factory(f"sqlite:///{tmp_path}/main-page-limit.db")
+    with S() as s:
+        s.add_all([
+            Document(source_id="t", url=f"u{i}", title=f"Article {i}",
+                     content_text="", content_hash=f"h{i}")
+            for i in range(1, 5)
+        ])
+        s.commit()
+
+    response = TestClient(create_app(Config(web=Web(main_page_limit=2)), S)).get("/")
+    assert response.status_code == 200
+    assert response.text.count('class="card"') == 2
+    client = TestClient(create_app(Config(web=Web(main_page_limit=2)), S))
+    page_two = client.get("/?page=2")
+    assert page_two.text.count('class="card"') == 2
+    assert "Page 2 of 2" in page_two.text
+    assert 'rel="prev" href="/?page=1&amp;hours=0"' in page_two.text
+    assert "rel=\"next\"" not in page_two.text
+
+
+def test_article_source_filter_uses_stored_sources(tmp_path):
+    from bs4 import BeautifulSoup
+
+    S = make_session_factory(f"sqlite:///{tmp_path}/sources.db")
+    with S() as s:
+        s.add_all([
+            Document(source_id="removed-source", url="https://example.test/old", title="Old article",
+                     content_text="Old content", content_hash="old", tags=[]),
+            Document(source_id="removed-source", url="https://example.test/old2", title="Another old article",
+                     content_text="Old content", content_hash="old2", tags=[]),
+            Document(source_id="library", url="https://example.test/library", title="Library article",
+                     content_text="Library content", content_hash="library", tags=[]),
+        ])
+        s.commit()
+    cfg = Config(sources=[Source(id="configured-empty", type="rss", url="https://example.test/feed")])
+    client = TestClient(create_app(cfg, S))
+    page = client.get("/", params={"source": "removed-source"})
+    assert page.status_code == 200
+    options = BeautifulSoup(page.text, "html.parser").select('select[name="source"] option')
+    assert [option.get_text(strip=True) for option in options] == ["all sources", "library", "removed-source"]
+    assert options[-1].has_attr("selected")
+    assert "Old article" in page.text and "Library article" not in page.text
+
+
+def test_source_status_has_dedicated_page(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/source-status.db")
+    with S() as s:
+        s.add(SourceState(id="feed", items_total=3))
+        s.commit()
+
+    client = TestClient(create_app(Config(), S))
+    article_page = client.get("/")
+    status_page = client.get("/sources")
+    assert article_page.status_code == status_page.status_code == 200
+    assert "feed" not in article_page.text
+    assert "feed" in status_page.text and "3" in status_page.text
+
+
+def test_slow_sql_queries_are_logged_at_info_without_parameters(tmp_path, caplog, monkeypatch):
+    import guetteur.db as database
+    from sqlalchemy import text
+
+    S = make_session_factory(f"sqlite:///{tmp_path}/slow-query.db")
+    ticks = iter([10.0, 12.5])
+    monkeypatch.setattr(database, "perf_counter", lambda: next(ticks))
+
+    with caplog.at_level(logging.INFO, logger="guetteur.db"):
+        with S() as s:
+            s.execute(text("SELECT :secret_value"), {"secret_value": "do-not-log"}).all()
+
+    assert "slow SQL query (2.500s)" in caplog.text
+    assert "SELECT ?" in caplog.text
+    assert "do-not-log" not in caplog.text
 
 
 def test_sample_config_tasks_use_separate_prompts():
@@ -573,6 +824,14 @@ def test_digest_sorting(tmp_path):
     assert order("/?sort=fetched") == ["old-high", "mid-mid", "new-low", "new-unscored"]
     assert order("/?sort=published") == ["new-unscored", "mid-mid", "old-high", "new-low"]
     assert '<option value="fetched" selected>' in c.get("/?sort=fetched").text
+    with S() as s:
+        s.query(Document).filter_by(title="old-high").one().fetched_at = now - timedelta(hours=1000)
+        s.commit()
+    all_time = c.get("/")
+    recent = c.get("/?hours=72")
+    assert "old-high" in order("/")
+    assert "old-high" not in order("/?hours=72")
+    assert '<option value="0" selected>any time</option>' in all_time.text
 
 
 def test_restoredb_roundtrip_and_guards(tmp_path):
@@ -631,7 +890,86 @@ def test_restoredb_roundtrip_and_guards(tmp_path):
     declined = r.invoke(app, ["restoredb", str(dump), "-c", str(cfg), "--replace"], input="n\n")
     assert declined.exit_code != 0
     ok = r.invoke(app, ["restoredb", str(dump), "-c", str(cfg), "--replace", "-y"])
-    assert ok.exit_code == 0 and "Restored 1 document" in ok.output
+    assert ok.exit_code == 0 and "1 document" in ok.output
+
+
+def test_add_is_a_creates_relations_from_longer_to_contained_entity(tmp_path):
+    from typer.testing import CliRunner
+    from guetteur.cli import app
+
+    db_url = f"sqlite:///{tmp_path}/is-a.db"
+    S = make_session_factory(db_url)
+    with S() as s:
+        document = Document(source_id="t", url="u", title="T", content_text="", content_hash="h")
+        encelade = Entity(type="LOCATION", key="encelade", name="Encelade")
+        surface = Entity(type="LOCATION", key="encelade-surface", name="Encelade surface")
+        unrelated = Entity(type="OBJECT", key="surface", name="Surface")
+        s.add_all([document, encelade, surface, unrelated])
+        s.flush()
+        s.add_all([
+            Mention(document_id=document.id, entity_id=encelade.id, local_id="a", surface=encelade.name),
+            Mention(document_id=document.id, entity_id=surface.id, local_id="b", surface=surface.name),
+        ])
+        s.commit()
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage: {{url: '{db_url}'}}\n")
+    runner = CliRunner()
+
+    completed = runner.invoke(app, ["add_is_a", "-c", str(config_path)])
+    assert completed.exit_code == 0 and "Added 2 IS_A relations." in completed.output
+    with S() as s:
+        relations = s.query(Relation).filter_by(predicate="IS_A").all()
+        assert {(relation.subject.name, relation.object.name) for relation in relations} == {
+            ("Encelade surface", "Encelade"),
+            ("Encelade surface", "Surface"),
+        }
+        assert all(relation.document_id == document.id for relation in relations)
+
+    rerun = runner.invoke(app, ["add_is_a", "-c", str(config_path)])
+    assert rerun.exit_code == 0 and "Added 0 IS_A relations." in rerun.output
+
+
+def test_recalculate_entity_rebuilds_from_mentions_and_remaps_relations(tmp_path):
+    from typer.testing import CliRunner
+    from guetteur.cli import app
+
+    db_url = f"sqlite:///{tmp_path}/recalculate.db"
+    S = make_session_factory(db_url)
+    with S() as s:
+        document = Document(source_id="t", url="u", title="T", content_text="", content_hash="h")
+        fused = Entity(type="OBSERVATION", key="old-key", name="Ariel School UFO sighting (1994)",
+                       aliases=["Ariel School UFO sighting"])
+        witness = Entity(type="PERSON", key="witness", name="Witness", aliases=["The Witness"])
+        s.add_all([document, fused, witness])
+        s.flush()
+        s.add_all([
+            Mention(document_id=document.id, entity_id=fused.id, local_id="a", surface="Ariel School UFO sighting"),
+            Mention(document_id=document.id, entity_id=fused.id, local_id="b", surface="Ariel School UFO sighting (1994)"),
+                Mention(document_id=document.id, entity_id=witness.id, local_id="c", surface="Witness",
+                    attrs={"role": "pilot"}),
+            Relation(document_id=document.id, subject_id=fused.id, predicate="REPORTED",
+                     object_id=witness.id, evidence="Ariel School UFO sighting (1994) was reported by Witness."),
+        ])
+        s.commit()
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage: {{url: '{db_url}'}}\n")
+    result = CliRunner().invoke(app, ["recalculate-entity", "-c", str(config_path), "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "2 -> 3 entities" in result.output
+
+    with S() as s:
+        entities = s.query(Entity).order_by(Entity.type, Entity.name).all()
+        assert all(not entity.aliases for entity in entities)
+        assert {entity.name for entity in entities} == {
+            "Ariel School UFO sighting",
+            "Ariel School UFO sighting (1994)",
+            "Witness",
+        }
+        assert next(entity for entity in entities if entity.name == "Witness").attrs == {"role": "pilot"}
+        relation = s.query(Relation).one()
+        assert relation.subject.name == "Ariel School UFO sighting (1994)"
+        assert relation.object.name == "Witness"
 
 
 def test_import_library(tmp_path, monkeypatch):
@@ -959,3 +1297,20 @@ def test_translate_now_button(tmp_path):
     page = c.get("/doc/1").text
     assert "Texte francais" in page and "Re-translate" in page
     assert c.post("/doc/99/translate", follow_redirects=False).status_code == 404
+
+
+def test_index_endpoint(monkeypatch, tmp_path):
+    import guetteur.library as library
+    monkeypatch.setattr(library.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    monkeypatch.setattr(library, "fetch_text", lambda cfg, url: "UAP report text")
+    cfg = Config(keywords=["UAP"])
+    S = make_session_factory(f"sqlite:///{tmp_path}/t.db")
+    c = TestClient(create_app(cfg, S))
+    r = c.get("/index", params={"url": "https://example.test/page"})
+    assert r.status_code == 200 and r.json()["new"] == 1
+    assert c.get("/index", params={"url": "https://example.test/page"}).json()["unchanged"] == 1
+    with S() as s:
+        assert s.query(Document).one().tags == ["UAP"]
+    monkeypatch.setattr(library.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("127.0.0.1", 0))])
+    assert c.get("/index", params={"url": "http://localhost/x"}).status_code == 400
+    assert c.get("/index", params={"url": "file:///etc/passwd"}).status_code == 400

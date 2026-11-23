@@ -1,156 +1,216 @@
-keywords:
-  - UFO
-  - UAP
-  - unidentified
-  - extraterrestrial
-  - extraterrestre
-  - vie extraterrestre
-  - vie extra-terrestre
-  - espace
-  - disclosure
-  - ovni
-  - NHI
-  - non-human-intellignece
-  - non-human entity
-  - non-human lifeform
-  - non-human being
-  - unidentified aerial phenomenon
-  - non-human intelligence
-  - non-human consciousness
-  - non-human mind
-  - fireball
-  - fireballs
-  - bolide
-  - close encounter
-  - transmedium
-  - star gate
-  - stargate
-  - roswell
-  - trinity
-  - RR3
-  - RR2
-  - abduction
-  - PAN
-  - mystery drones
-  - drone sightings
-  - drone activity
+vTIME_WAIT_SEC: 20  # seconds between successive summary, translation, or extraction requests; 0 disables waiting
 
-
+# ── storage: database and logs ──
 storage:
-  url: sqlite:///guetteur.sqlite3
+  url: sqlite:///guetteur_live.sqlite3
   # url: postgresql+psycopg://guetteur:guetteur@localhost:5432/guetteur
+  llm_log: logs/llm.json            # every LLM call; --llm-verbose adds full prompts/responses
 
-# LLM endpoints: URL + API-key env var, defined once. Any OpenAI-compatible server works.
-endpoints:
-  local:   { base_url: "http://localhost:11434/v1", api_key_env: OLLAMA_API_KEY }   # Ollama ignores the key
-  mistral: { base_url: "https://api.mistral.ai/v1", api_key_env: MISTRAL_API_KEY }
-  openai:  { base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
+# ── sources: keywords, fetch defaults and the list of sources ──
+sources:
+  defaults:
+    interval_minutes: 603
+    user_agent: "Guetteur/0.1 (+uap-monitor)"
+  keywords:
+    - UFO
+    - UAP
+    - unidentified
+    - extraterrestrial
+    - extraterrestre
+    - vie extraterrestre
+    - vie extra-terrestre
+    - espace
+    - disclosure
+    - ovni
+    - NHI
+    - non-human-intellignece
+    - non-human entity
+    - non-human lifeform
+    - non-human being
+    - unidentified aerial phenomenon
+    - non-human intelligence
+    - non-human consciousness
+    - non-human mind
+    - fireball
+    - fireballs
+    - bolide
+    - close encounter
+    - transmedium
+    - star gate
+    - stargate
+    - roswell
+    - trinity
+    - RR3
+    - RR2
+    - abduction
+    - PAN
+    - mystery drones
+    - drone sightings
+    - drone activity
+  items:
+    - id: blackvault
+      type: rss
+      url: https://www.theblackvault.com/documentarchive/feed/
+    - id: debrief
+      type: rss
+      url: https://thedebrief.org/feed/
+    - id: popular-mechanics
+      type: rss
+      url: https://www.popularmechanics.com/rss/all.xml/
+    - id: aaro
+      type: html_list
+      url: https://www.aaro.mil/UAP-Records/
+      link_pattern: "/Portals/|/UAP-Cases/|\\.pdf"
+    - id: geipan
+      type: html_list
+      url: https://www.geipan.fr/fr/recherche/
+      link_pattern: '/fr/cas/'
+    - id: nasa-uap
+      type: html_list
+      url: https://science.nasa.gov/uap/
+    - id: narcap
+      type: html_list
+      url: https://www.narcap.org/research
+    - id: scu
+      type: html_list
+      url: https://www.explorescu.org/publications
+    - id: metabunk
+      type: rss
+      url: https://www.metabunk.org/forums/-/index.rss
+    - id: nuforc
+      type: html_list
+      url: https://nuforc.org/
+      enabled: false  # Currently returns HTTP 403; enable once fetch access is available.
+    - id: astrouniver
+      type: html_list
+      url: https://www.astrounivers.com/categorie/ovnis/
+    - id: sentinel-news
+      type: html_list
+      url: https://www.sentinel-news.fr/archive
+    - id: richard MDolan
+      type: youtube_channel
+      channel_id: UCnaIeNm-jSa1l8yHrn7PlQg
+      transcript: true
+      max_items: 50
+    - id: JesseMichels
+      type: youtube_channel
+      channel_id: UCuG2KzrIMe3qoNcuDVpwnXw
+      max_items: 50
+      transcript: true
+    - id: uapGerb
+      type: youtube_channel
+      channel_id: UCXr8USOuzZN_3y_efZpryrg
+      transcript: true
+      max_items: 50
+    - id: TheAgeOfDisclosure
+      type: youtube_channel
+      channel_id: UCuA6Xj4Yk_fNFDa-do2-IRg
+      transcript: true
+      max_items: 50
+    - id: Telegraph
+      type: html_list
+      url: https://www.telegraph.co.uk/search/?q=ufo/
+    - id: ExoMagazinTV
+      type: youtube_channel
+      channel_id: UCsDFg3IOIpD3kOIyTrwXKrg
+      max_items: 50
+      transcript: true
+    - id: LeJournaldeLespace
+      type: youtube_channel
+      channel_id: UCypzG0nv9B65DwOLJ578rZQ
+      transcript: true
+      max_items: 50
+    - id: NewsNation
+      type: youtube_channel
+      channel_id: UCCjG8NtOig0USdrT5D1FpxQ
+      transcript: true
+      max_items: 50
+    - id: UAO file
+      type: youtube_channel
+      channel_id: UCOuk7OJifkj3mVzsWuVoiPA
+      transcript: true
+      max_items: 50
+    - id: area52investigations
+      type: youtube_channel
+      channel_id: UCvQ_EDuk8w67a2UkCS1ptbA
+      transcript: true
+      max_items: 50
+    - id: PodcastUFO
+      type: youtube_channel
+      channel_id: UCSTVGU0oHJp-gvlYPfWUvWQ
+      transcript: true
+      max_items: 50
+    - id: youfologie
+      type: youtube_channel
+      channel_id: UCklsu7O5HVFY0K_UGLKTPHA
+      transcript: true
+      max_items: 50
+    - id: war-ufo-pursue-r8
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=8
+      headers:
+        User-Agent: "Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0"
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        Accept-Language: "en-US,en;q=0.9"
+        Upgrade-Insecure-Requests: "1"
+        Sec-Fetch-Dest: document
+        Sec-Fetch-Mode: navigate
+        Sec-Fetch-Site: none
+        Sec-Fetch-User: "?1"
+        Priority: "u=0, i"
+        TE: trailers
+    - id: war-ufo-pursue-r1
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=1
+    - id: war-ufo-pursue-r2
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=2
+    - id: war-ufo-pursue-r3
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=3
+    - id: war-ufo-pursue-r4
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=4
+    - id: war-ufo-pursue-r5
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=5
+    - id: war-ufo-pursue-r6
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=6
+    - id: war-ufo-pursue-r7
+      type: war_pursue
+      url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=7
 
-# Each task picks an endpoint, a model and its own prompt file
-# (looked up in ./prompts/ next to this file; the version is read from the file name).
+
+
+# ── tasks: LLM endpoints and per-task settings ──
 tasks:
+  # LLM endpoints: URL + API-key env var, defined once. Any OpenAI-compatible server works.
+  endpoints:
+    local:   { base_url: "http://localhost:11434/v1", api_key_env: OLLAMA_API_KEY }   # Ollama ignores the key
+    mistral: { base_url: "https://api.mistral.ai/v1", api_key_env: MISTRAL_API_KEY }
+    ovh: { base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", api_key_env: OVH_API_KEY }
+    google:  { base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", api_key_env: GOOGLE_API_KEY }
+
+  # Each task picks an endpoint, a model and its own prompt file
+  # (looked up in ./prompts/ next to this file; the version is read from the file name).
   summary:
     endpoint: mistral
-    model: ministral-8b-2512 #ministral-3:3b # ministral-8b-2512
+    model: ministral-8b-2512  #gemma-4-e4b-uncensored-hauhaucs-aggressive # ministral-3b-2512 #gemini-3.1-flash-lite # gemini-3.8-flash # ministral-8b-2512 # ministral-3:3b #   
     prompt: summary.v2.md
-    max_input_chars: 10000
-    batch_size: 20                  # documents per run
+    max_input_chars: 18000
+    batch_size: 9                  # documents per run
   extract:
     endpoint: mistral
-    model: ministral-8b-2512
+    model: ministral-8b-2512  #gemma-4-e4b-uncensored-hauhaucs-aggressive #ministral-8b-2512 #gemini-3.1-flash-lite # ministral-8b-2512 # ministral-3:3b # 
     prompt: extract.v2.md
-    max_input_chars: 15000
-    batch_size: 10
-    min_relevance: 3                # skip documents whose summary relevance is lower
-
-llm_log: logs/llm.jsonl             # every LLM call; --llm-verbose adds full prompts/responses
-
-defaults:
-  interval_minutes: 60
-  user_agent: "Guetteur/0.1 (+uap-monitor)"
+    max_input_chars: 18000
+    batch_size: 6
+    min_relevance: 3            # skip documents whose summary relevance is lower
+  corpus_summary:               # endpoint/model default to the summary task's when omitted
+    endpoint: mistral
+    model: ministral-8b-2512 #gemma-4-e4b-uncensored-hauhaucs-aggressive
+    prompt: corpus-summary.v1.md
+    max_input_chars: 120000
 
 web: { host: 127.0.0.1, port: 8000 }
-
-sources:
-  - id: blackvault
-    type: rss
-    url: https://www.theblackvault.com/documentarchive/feed/
-  - id: debrief
-    type: rss
-    url: https://thedebrief.org/feed/
-  - id: popular-mechanics
-    type: rss
-    url: https://www.popularmechanics.com/rss/all.xml/
-  - id: aaro
-    type: html_list
-    url: https://www.aaro.mil/UAP-Records/
-    link_pattern: "/Portals/|/UAP-Cases/|\\.pdf"
-  - id: geipan
-    type: html_list
-    url: https://www.geipan.fr/fr/recherche/
-    link_pattern: '/fr/cas/'
-  - id: nasa-uap
-    type: html_list
-    url: https://science.nasa.gov/uap/
-  - id: narcap
-    type: html_list
-    url: https://www.narcap.org/research
-  - id: scu
-    type: html_list
-    url: https://www.explorescu.org/publications
-  - id: metabunk
-    type: rss
-    url: https://www.metabunk.org/forums/-/index.rss
-  - id: nuforc
-    type: html_list
-    url: https://nuforc.org/
-    enabled: false  # Currently returns HTTP 403; enable once fetch access is available.
-  - id: astrouniver
-    type: html_list
-    url: https://www.astrounivers.com/categorie/ovnis/
-  - id: sentinel-news
-    type: html_list
-    url: https://www.sentinel-news.fr/archive
-  - id: richard MDolan
-    type: youtube_channel
-    channel_id: UCnaIeNm-jSa1l8yHrn7PlQg
-    transcript: true
-    max_items: 50
-  - id: JesseMichels
-    type: youtube_channel
-    channel_id: UCuG2KzrIMe3qoNcuDVpwnXw
-    max_items: 50
-    transcript: true
-  - id: uapGerb
-    type: youtube_channel
-    channel_id: UCXr8USOuzZN_3y_efZpryrg
-    transcript: true
-    max_items: 50
-  - id: TheAgeOfDisclosure
-    type: youtube_channel
-    channel_id: UCuA6Xj4Yk_fNFDa-do2-IRg
-    transcript: true
-    max_items: 50
-  - id: Telegraph
-    type: html_list
-    url: https://www.telegraph.co.uk/search/?q=ufo/
-  - id: ExoMagazinTV
-    type: youtube_channel
-    channel_id: UCsDFg3IOIpD3kOIyTrwXKrg
-    max_items: 50
-    transcript: true
-  - id: LeJournaldeLespace
-    type: youtube_channel
-    channel_id: UCypzG0nv9B65DwOLJ578rZQ
-    transcript: true
-    max_items: 50
-  - id: NewsNation
-    type: youtube_channel
-    channel_id: UCCjG8NtOig0USdrT5D1FpxQ
-    transcript: true
-    max_items: 50
-  - id: UAO file
-    type: youtube_channel
-    channel_id: UCOuk7OJifkj3mVzsWuVoiPA
-    transcript: true
-    max_items: 50

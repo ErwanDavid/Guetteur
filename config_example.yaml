@@ -1,3 +1,5 @@
+TIME_WAIT_SEC: 20  # seconds between successive summary, translation, or extraction requests; 0 disables waiting
+
 keywords:
   - UFO
   - UAP
@@ -65,7 +67,10 @@ defaults:
   interval_minutes: 60
   user_agent: "Guetteur/0.1 (+uap-monitor)"
 
-web: { host: 127.0.0.1, port: 8000 }
+web:
+  host: 127.0.0.1
+  port: 8000
+  main_page_limit: 20
 
 sources:
   - id: blackvault
@@ -111,6 +116,7 @@ sources:
     type: youtube_channel
     channel_id: UCnaIeNm-jSa1l8yHrn7PlQg
     transcript: true
+    transcript_languages: [en-US, en, fr]
   - id: JesseMichels
     type: youtube_channel
     channel_id: UCuG2KzrIMe3qoNcuDVpwnXw

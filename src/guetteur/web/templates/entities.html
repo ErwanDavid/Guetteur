@@ -4,10 +4,29 @@
 <input name="q" placeholder="name" value="{{q}}"><button>Filter</button></form>
 <div class="cols">
 <section><h3>Entities ({{rows|length}})</h3>
-{% for e, n in rows %}<div class="card"><span class="score s-lo" title="documents">{{n}}</span><a href="/entity/{{e.id}}"><b>{{e.name}}</b></a> <span class="tag">{{e.type}}</span>
-{% if e.aliases %}<span class="meta">aka {{e.aliases|join(', ')}}</span>{% endif %}</div>{% else %}<p class="meta">No entities yet.</p>{% endfor %}</section>
+<form id="merge-form" action="/entities/merge" method="post"><label for="merge-target">Merge into</label><select id="merge-target" name="target_id" required><option value="">Select entities first</option></select><button id="merge-button" disabled>Merge selected</button><span id="merge-error" class="err" role="status"></span></form>
+{% for e, n in rows %}<div class="card"><input type="checkbox" name="entity_ids" value="{{e.id}}" form="merge-form" aria-label="Select {{e.name}}" data-name="{{e.name}}" data-type="{{e.type}}"> <span class="score s-lo" title="documents">{{n}}</span><a href="/entity/{{e.id}}"><b>{{e.name}}</b></a> <span class="tag">{{e.type}}</span>
+{% if e.aliases %}<span class="meta">aka {{e.aliases|join(', ')}}</span>{% endif %}</div>{% else %}<p class="meta">No entities yet.</p>{% endfor %}
+{% if previous_url or next_url %}<nav aria-label="Entity pages">{% if previous_url %}<a href="{{previous_url}}">Previous</a>{% endif %} <span class="meta">Page {{page}}</span> {% if next_url %}<a href="{{next_url}}">Next</a>{% endif %}</nav>{% endif %}</section>
 <section><h3>Relations ({{rels|length}})</h3>
 {% for r in rels %}<div class="card"><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
-<div class="meta">[{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></div></div>{% else %}<p class="meta">No relations yet.</p>{% endfor %}</section>
+<div class="meta">[{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></div></div>{% else %}<p class="meta">No relations yet.</p>{% endfor %}
+{% if previous_relation_url or next_relation_url %}<nav aria-label="Relation pages">{% if previous_relation_url %}<a href="{{previous_relation_url}}">Previous</a>{% endif %} <span class="meta">Page {{relation_page}}</span> {% if next_relation_url %}<a href="{{next_relation_url}}">Next</a>{% endif %}</nav>{% endif %}</section>
 </div>
+<script>
+const mergeForm = document.getElementById('merge-form');
+const target = document.getElementById('merge-target');
+const mergeButton = document.getElementById('merge-button');
+document.querySelectorAll('input[name="entity_ids"]').forEach(box => box.addEventListener('change', () => {
+	const selected = [...document.querySelectorAll('input[name="entity_ids"]:checked')];
+	const previous = target.value;
+	target.replaceChildren(new Option('Choose target', ''));
+	selected.forEach(item => target.add(new Option(`${item.dataset.name} (${item.dataset.type})`, item.value)));
+	if (selected.some(item => item.value === previous)) target.value = previous;
+	const sameType = new Set(selected.map(item => item.dataset.type)).size === 1;
+	mergeButton.disabled = selected.length < 2 || !sameType;
+	document.getElementById('merge-error').textContent = selected.length > 1 && !sameType ? 'Select entities of the same type.' : '';
+	target.setCustomValidity(sameType ? '' : 'Select entities of the same type.');
+}));
+</script>
 {% endblock %}
