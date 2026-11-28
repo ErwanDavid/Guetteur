@@ -45,6 +45,7 @@ class LLM(LLMProfile):
 class Endpoint(BaseModel):
     base_url: str = "http://localhost:11434/v1"
     api_key_env: str = "OPENAI_API_KEY"  # name of the env var holding the key (ignored by Ollama)
+    model: str | None = None
     # JSON mode: "auto" tries json_object, then json_schema (LM Studio), then no constraint
     response_format: Literal["auto", "json_object", "json_schema", "none"] = "auto"
 
@@ -149,7 +150,7 @@ class Config(BaseModel):
         if t.endpoint:
             ep = self.endpoints[t.endpoint]
             profile = LLMProfile(base_url=ep.base_url, api_key_env=ep.api_key_env, response_format=ep.response_format,
-                                 model=t.model or self.llm.model)
+                                 model=t.model or ep.model or self.llm.model)
         else:
             profile = self.llm.model_copy(update={"model": t.model or self.llm.model})
         return t, profile

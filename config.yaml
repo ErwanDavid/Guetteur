@@ -185,31 +185,42 @@ sources:
 
 # ── tasks: LLM endpoints and per-task settings ──
 tasks:
-  # LLM endpoints: URL + API-key env var, defined once. Any OpenAI-compatible server works.
+  # LLM endpoints: URL + API-key environment variable, defined once.
+  # Any OpenAI-compatible server can be used here.
   endpoints:
-    local:   { base_url: "http://localhost:11434/v1", api_key_env: OLLAMA_API_KEY }   # Ollama ignores the key
-    mistral: { base_url: "https://api.mistral.ai/v1", api_key_env: MISTRAL_API_KEY }
-    ovh: { base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", api_key_env: OVH_API_KEY }
-    google:  { base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", api_key_env: GOOGLE_API_KEY }
+    local:
+      base_url: "http://localhost:11434/v1"
+      api_key_env: OLLAMA_API_KEY  # Ollama ignores the key.
+      model: qwen3-4b-qwen3.6-plus-reasoning-distilled # ministral-3:3b  # Alternative: gemma-4-e4b-uncensored-hauhaucs-aggressive
+    mistral:
+      base_url: "https://api.mistral.ai/v1"
+      api_key_env: MISTRAL_API_KEY
+      model: ministral-8b-2512
+    ovh:
+      base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
+      api_key_env: OVH_API_KEY
+    google:
+      base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+      api_key_env: GOOGLE_API_KEY
+      model: gemini-3.1-flash-lite  # Alternative: gemini-3.8-flash
 
-  # Each task picks an endpoint, a model and its own prompt file
-  # (looked up in ./prompts/ next to this file; the version is read from the file name).
+  # Each task selects an endpoint. The endpoint provides its default model;
+  # a task may still specify `model` to override it.
   summary:
-    endpoint: mistral
-    model: ministral-8b-2512  #gemma-4-e4b-uncensored-hauhaucs-aggressive # ministral-3b-2512 #gemini-3.1-flash-lite # gemini-3.8-flash # ministral-8b-2512 # ministral-3:3b #   
+    endpoint: local
     prompt: summary.v2.md
     max_input_chars: 18000
     batch_size: 9                  # documents per run
+
   extract:
-    endpoint: mistral
-    model: ministral-8b-2512  #gemma-4-e4b-uncensored-hauhaucs-aggressive #ministral-8b-2512 #gemini-3.1-flash-lite # ministral-8b-2512 # ministral-3:3b # 
-    prompt: extract.v2.md
+    endpoint: local
+    prompt: extract.v3.md
     max_input_chars: 18000
     batch_size: 6
-    min_relevance: 3            # skip documents whose summary relevance is lower
-  corpus_summary:               # endpoint/model default to the summary task's when omitted
-    endpoint: mistral
-    model: ministral-8b-2512 #gemma-4-e4b-uncensored-hauhaucs-aggressive
+    min_relevance: 3               # skip documents whose summary relevance is lower
+
+  corpus_summary:
+    endpoint: google
     prompt: corpus-summary.v1.md
     max_input_chars: 120000
 

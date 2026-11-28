@@ -1,0 +1,5 @@
+2026-11-28 01:56:49,151 INFO guetteur: logging to log/guetteur.log
+2026-11-28 01:56:49,475 INFO httpx2: HTTP Request: POST http://localhost:11434/v1/chat/completions "HTTP/1.1 400 Bad Request"
+2026-11-28 02:06:08,790 INFO guetteur: logging to log/guetteur.log
+2026-11-28 02:06:09,040 INFO httpx2: HTTP Request: POST http://localhost:11434/v1/chat/completions "HTTP/1.1 400 Bad Request"
+2026-11-28 02:07:27,125 INFO httpx2: HTTP Request: POST http://localhost:11434/v1/chat/completions "HTTP/1.1 200 OK"

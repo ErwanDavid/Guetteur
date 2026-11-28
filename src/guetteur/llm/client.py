@@ -22,7 +22,8 @@ class LLMClient:
         self.cfg, self.name = cfg, task_name
         self.task, self.profile = cfg.task(task_name)
         self.client = client or OpenAI(base_url=self.profile.base_url, api_key=self.profile.api_key)
-        self.system = system or self.task.load_prompt()
+        self.template = system or self.task.load_prompt()
+        self.system = self.template
         mode = getattr(self.profile, "response_format", "auto")
         self._modes = _AUTO_ORDER if mode == "auto" else [mode]
         self._called = False

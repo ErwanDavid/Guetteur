@@ -5,7 +5,7 @@ import re
 import unicodedata
 from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from ..config import Config
 from ..db import Document, Entity, Mention, Relation, Summary
 from .client import LLMClient
@@ -163,8 +163,23 @@ def store_extraction(s, doc: Document, merged, idmap, relations) -> None:
                        evidence=r.evidence, confidence=r.confidence, asserted_as=r.asserted_as))
 
 
+def is_a_classes(s, limit: int = 25, min_uses: int = 3) -> str:
+    """Most reused IS_A target classes in the database, as 'TYPE: name; ...'."""
+    n = func.count(Relation.id)
+    rows = s.execute(select(Entity.type, Entity.name).join(Relation, Relation.object_id == Entity.id)
+                     .where(Relation.predicate == "IS_A").group_by(Entity.id).having(n >= min_uses)
+                     .order_by(n.desc(), Entity.name).limit(limit)).all()
+    return "; ".join(f"{t}: {name}" for t, name in rows) or "(none yet)"
+
+
+def render_prompt(template: str, s) -> str:
+    """Replace the {{IS_A_CLASSES}} wildcard with a live database query (no-op if absent)."""
+    return template.replace("{{IS_A_CLASSES}}", is_a_classes(s)) if "{{IS_A_CLASSES}}" in template else template
+
+
 def _extract_one(s, llm: LLMClient, d: Document) -> bool:
     d.extract_attempts += 1
+    llm.system = render_prompt(llm.template, s)
     try:
         store_extraction(s, d, *extract_document(llm, d.title, d.content_text, d.id))
         d.extract_status = "done"
