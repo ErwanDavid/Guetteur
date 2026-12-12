@@ -212,7 +212,7 @@ tasks:
     max_input_chars: 18000
     batch_size: 9                  # documents per run
 
-    extract_observation:
+  extract_observation:
     endpoint: google
     model: ministral-3:3b
     prompt: extract-observation.v1.md

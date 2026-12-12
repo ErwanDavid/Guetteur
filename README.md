@@ -261,8 +261,9 @@ text is sent to that provider.
 The `observation_extraction` table stores a JSON array per document, along with
 status, attempts, model, prompt version, time and the last error. Each observation
 contains a description, location, date, time, duration, witnesses,
-characteristics and an exact supporting quotation. Unknown fields are null or
-empty arrays; the observations remain unverified claims. An empty array with
+characteristics and a purported supporting quotation. The prompt requests an exact
+quotation, but the extractor does not verify it against the source text. Unknown
+fields are null or empty arrays; the observations remain unverified claims. An empty array with
 status `done` means the model found none. The document page displays the result;
 `guetteur status` and `/status` show counts of pending, done and failed
 documents. Failures are logged and retried up to three times. `--force` includes

@@ -73,13 +73,20 @@ def test_invalid_response_retries_and_force_preserves_previous_data(env):
         row = s.scalar(select(ObservationExtraction))
         assert row.status == "failed" and row.attempts == 2 and row.data[0]["observation"] == "A triangle"
         assert row.error
-    assert extract_pending_observations(cfg, S, client=Client([json.dumps({"observations": [
-        observation("invented evidence")]})])) == (0, 1)
+    assert extract_pending_observations(cfg, S, client=Client(['{"observations": [}'])) == (0, 1)
     assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
     assert extract_pending_observations(cfg, S, client=Client(['{"observations": []}']), force=True) == (1, 0)
     with S() as s:
         row = s.scalar(select(ObservationExtraction))
         assert row.status == "done" and row.attempts == 4 and row.data == [] and row.error is None
+
+
+def test_observation_evidence_is_not_checked_against_source(env):
+    cfg, S = env
+    response = json.dumps({"observations": [observation("invented evidence")]})
+    assert extract_pending_observations(cfg, S, client=Client([response])) == (1, 0)
+    with S() as s:
+        assert s.scalar(select(ObservationExtraction)).data[0]["evidence"] == "invented evidence"
 
 
 def test_pending_and_invalid_document_are_visible(env):
