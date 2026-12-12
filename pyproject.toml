@@ -2,7 +2,7 @@
 name = "guetteur"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["httpx","feedparser","trafilatura","sqlalchemy>=2","psycopg[binary]","pydantic>=2","pyyaml","apscheduler<4","fastapi","uvicorn","jinja2","typer","openai","pypdf","cryptography>=3.1","youtube-transcript-api","yt-dlp","markdown","beautifulsoup4"]
+dependencies = ["httpx","feedparser","trafilatura","sqlalchemy>=2","psycopg[binary]","pydantic>=2","pyyaml","apscheduler<4","fastapi","uvicorn","jinja2","typer","openai","pypdf","weasyprint>=62","cryptography>=3.1","youtube-transcript-api","yt-dlp","markdown","beautifulsoup4"]
 
 [project.optional-dependencies]
 wsgi = ["a2wsgi"]

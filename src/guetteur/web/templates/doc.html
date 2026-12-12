@@ -31,6 +31,12 @@
 <p class="meta">Not extracted yet (status: {{d.extract_status}}{% if d.extract_attempts %}, {{d.extract_attempts}} attempt(s){% endif %}).
 {% if extract_failed %}<span class="err">Extraction failed; see the logs.</span>{% endif %}</p>
 <form method="post" action="/doc/{{d.id}}/extract"><button type="submit" onclick="this.textContent='Extracting…';">Extract now</button></form></div>{% endif %}
+<div class="card"><h4>Observations</h4>
+<p class="meta">Status: {{ observation_extraction.status if observation_extraction else 'pending' }}{% if observation_extraction %} · {{ observation_extraction.attempts }} attempt(s){% if observation_extraction.model %} · {{ observation_extraction.model }} / {{ observation_extraction.prompt_version }}{% endif %}{% endif %}</p>
+{% if observation_extraction and observation_extraction.error %}<p class="err">Last extraction failed: {{ observation_extraction.error }}</p>{% endif %}
+{% if observation_extraction and observation_extraction.data %}<pre style="white-space:pre-wrap">{{ observation_extraction.data | tojson(indent=2) }}</pre>
+{% elif observation_extraction and observation_extraction.status == 'done' %}<p class="meta">No observations found.</p>{% endif %}
+</div>
 {% if d.content_origin == 'source_description' %}<p class="meta">No text was extracted from the PDF. Analysis uses the source description below instead.</p>{% endif %}
 <details><summary>{{'Source description used for analysis' if d.content_origin == 'source_description' else 'Extracted text'}} ({{d.content_text|length}} chars)</summary><pre style="white-space:pre-wrap">{{d.content_text}}</pre></details>
 {% endblock %}

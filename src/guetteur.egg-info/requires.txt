@@ -12,6 +12,7 @@ jinja2
 typer
 openai
 pypdf
+weasyprint>=62
 cryptography>=3.1
 youtube-transcript-api
 yt-dlp

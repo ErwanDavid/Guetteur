@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<title>{{ summary.source_id }} — {{ labels.title }}</title>
+<style>
+@page {
+  size: A4;
+  margin: 23mm 21mm 21mm;
+  @top-left { content: "GUETTEUR  /  {{ labels.title }}"; color: #64748b; font: 8pt sans-serif; }
+  @bottom-left { content: "Guetteur"; color: #64748b; font: 8pt sans-serif; }
+  @bottom-right { content: "{{ labels.page }} " counter(page); color: #64748b; font: 8pt sans-serif; }
+}
+body { color: #1e293b; font: 10pt/1.6 sans-serif; }
+h1, h2, h3, h4 { color: #102a43; line-height: 1.25; break-after: avoid; }
+h1 { font-size: 24pt; margin: 0 0 3mm; overflow-wrap: anywhere; }
+h2 { font-size: 16pt; margin: 10mm 0 4mm; border-bottom: 1pt solid #d3e2e8; padding-bottom: 2mm; }
+h3 { font-size: 12pt; margin: 6mm 0 2mm; }
+h4 { font-size: 10.5pt; margin: 4mm 0 2mm; }
+p { margin: 2mm 0 3mm; }
+a { color: #126579; text-decoration: underline; overflow-wrap: anywhere; }
+.eyebrow { color: #16778b; font-size: 9pt; font-weight: bold; letter-spacing: .12em; text-transform: uppercase; }
+.metadata { margin: 5mm 0 8mm; padding: 4mm 5mm; border-left: 3pt solid #36a1aa; background: #f0f7f8; color: #46596a; font-size: 9pt; }
+.summary { overflow-wrap: anywhere; }
+.citation-source { color: #64748b; font-size: 7.5pt; overflow-wrap: anywhere; }
+.summary h1 { font-size: 16pt; margin: 8mm 0 3mm; }
+.summary h2 { font-size: 13pt; margin: 7mm 0 3mm; }
+.summary h3 { font-size: 11pt; }
+.summary blockquote { margin-left: 0; padding-left: 4mm; border-left: 2pt solid #9db8c1; color: #516574; }
+.summary pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 8pt; }
+.summary table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 8.5pt; }
+.summary td, .summary th { border: .5pt solid #cad7df; padding: 2mm; overflow-wrap: anywhere; text-align: left; }
+.summary img { display: none; }
+.reference { margin: 0 0 4mm; padding: 3mm 0; border-bottom: .5pt solid #dce5e9; }
+.reference h3 { font-size: 10.5pt; margin: 0 0 1mm; }
+.reference p { margin: 1mm 0; font-size: 9pt; }
+.url { overflow-wrap: anywhere; word-break: break-all; }
+.muted { color: #64748b; }
+</style>
+</head>
+<body>
+<div class="eyebrow">Guetteur / {{ labels.title }}</div>
+<h1>{{ summary.source_id }}</h1>
+<div class="metadata">
+  {{ labels.generated }}: {{ summary.created_at.strftime('%Y-%m-%d %H:%M') }}<br>
+  {{ references|length }} {{ labels.articles }} &nbsp;·&nbsp;
+  {{ labels.model }}: {{ summary.model }} &nbsp;·&nbsp; {{ labels.prompt }}: {{ summary.prompt_version }}
+</div>
+<h2>{{ labels.summary }}</h2>
+<section class="summary">{% if render_citations is defined %}{{ render_citations(translation.text if translation else summary.text) }}{% else %}{{ (translation.text if translation else summary.text)|markdown }}{% endif %}</section>
+<h2>{{ labels.sources }}</h2>
+{% for entry in references %}
+<div class="reference">
+  <h3>[{{ entry.document.id }}] {{ entry.document.title or entry.document.url }}</h3>
+  {% if entry.document.published_at %}<p class="muted">{{ labels.published }}: {{ entry.document.published_at.strftime('%Y-%m-%d') }}</p>{% endif %}
+  <p class="url">{{ labels.open }}:
+    {% if entry.url %}<a href="{{ entry.url }}">{{ entry.url }}</a>{% else %}{{ entry.document.url }}{% endif %}
+  </p>
+</div>
+{% else %}<p class="muted">{{ labels.empty }}</p>{% endfor %}
+{% if missing_ids %}<p class="muted">{{ labels.missing }}: {{ missing_ids|join(', ') }}</p>{% endif %}
+</body>
+</html>

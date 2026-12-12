@@ -13,6 +13,10 @@ Install the project and its dependencies in a Python 3.11+ environment:
 python -m pip install -e .
 ```
 
+PDF exports use WeasyPrint and its native text-rendering libraries. If they are
+missing on your system, follow the
+[WeasyPrint installation instructions](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation).
+
 Edit `config.yaml` to configure sources, storage, LLM settings, and keywords. LLM
 profiles are defined as top-level `llm_*` mappings; choose one by setting `llm` to
 its profile name:
@@ -238,6 +242,35 @@ per document and language; the language is chosen with `--lang`, but only `fr` i
 UI). Re-summarising a document deletes its translations. Not part of `guetteur run`: run it after
 `summarise`.
 
+### Extract observations
+
+```bash
+guetteur extract_observation
+guetteur extract_observation --limit 25
+guetteur extract_observation --force --limit 25
+```
+
+This independent, manually run task analyzes the complete text of each document
+in chunks, without waiting for a summary. It uses
+`prompts/extract-observation.v1.md` and the `tasks.extract_observation` settings
+(see `config_example.yaml`). If no endpoint or model is specified it inherits
+them from `tasks.extract`, then from the default LLM. `TIME_WAIT_SEC` applies
+between calls. Set an appropriate endpoint and model before running it: document
+text is sent to that provider.
+
+The `observation_extraction` table stores a JSON array per document, along with
+status, attempts, model, prompt version, time and the last error. Each observation
+contains a description, location, date, time, duration, witnesses,
+characteristics and an exact supporting quotation. Unknown fields are null or
+empty arrays; the observations remain unverified claims. An empty array with
+status `done` means the model found none. The document page displays the result;
+`guetteur status` and `/status` show counts of pending, done and failed
+documents. Failures are logged and retried up to three times. `--force` includes
+completed documents and retries exhausted failures; a failed retry retains any
+previously saved observations. Check model output before relying on it.
+This task does not run in the daemon, change entity extraction, or modify the
+original documents.
+
 ### Run only the web interface
 
 ```bash
@@ -245,6 +278,18 @@ guetteur web
 ```
 
 The host and port are read from the `web` section in `config.yaml`.
+
+### Export a source summary to PDF
+
+On the Source Summary page, choose **Export PDF** for a summary. The PDF preserves
+Markdown chapters, includes summary metadata and an ordered **Original documents**
+section with document titles, IDs, publication dates when known, and visible,
+clickable original URLs. Missing documents are identified by ID. The selected
+language is exported when a translation exists, without repeating the original;
+otherwise the original is used. PDF rendering does not fetch external resources
+from the summary text. In the exported summary, known citations such as
+`[835]` or `[835, 836]` are followed by the document titles and clickable original
+URLs; unknown IDs are left unchanged.
 
 ### Export the database to SQLite
 

@@ -6,7 +6,7 @@
 <form><select name="source"><option value="">all sources</option>{% for x in sources %}<option {{'selected' if x==source}}>{{x}}</option>{% endfor %}</select><button>Filter</button></form>
 {% for r in rows %}<div class="card">
 <h3 style="margin:.2rem 0">{{r.source_id}} <span class="meta">last {{r.document_ids|length}} articles, {{r.created_at.strftime('%Y-%m-%d %H:%M')}}, {{r.model}}</span></h3>
-<a href="/corpus/{{r.id}}/export" class="export-link" download>Export wiki page</a>
+<a href="/corpus/{{r.id}}/export" class="export-link" download>{{ 'Exporter en PDF' if lang == 'fr' else 'Export PDF' }}</a>
 {% if lang != 'en' and tr.get(r.id) %}<div class="md">{{tr[r.id]|markdown}}</div>
 <details><summary class="meta">Original</summary><div class="md">{{r.text|markdown}}</div></details>
 {% else %}<div class="md">{{r.text|markdown}}</div>{% endif %}

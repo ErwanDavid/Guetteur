@@ -129,12 +129,16 @@ class Config(BaseModel):
         """Resolve a task to (settings, endpoint+model). Unset fields fall back to the `llm:` block."""
         defaults = {"summary": dict(prompt="summary.v2.md"),
                     "extract": dict(prompt="extract.v1.md", max_input_chars=20000, batch_size=10),
+                    "extract_observation": dict(prompt="extract-observation.v1.md", max_input_chars=20000, batch_size=10),
                     "corpus_summary": dict(prompt="corpus-summary.v1.md", max_input_chars=120000, batch_size=1)}
         if name not in defaults:
             raise KeyError(name)
         t = self.tasks.get(name) or Task()
         if name == "corpus_summary":  # inherit endpoint/model from the summary task unless set
             base = self.tasks.get("summary") or Task()
+            t = t.model_copy(update={k: getattr(base, k) for k in ("endpoint", "model") if getattr(t, k) is None})
+        if name == "extract_observation":
+            base = self.tasks.get("extract") or Task()
             t = t.model_copy(update={k: getattr(base, k) for k in ("endpoint", "model") if getattr(t, k) is None})
         upd = {k: v for k, v in defaults[name].items() if getattr(t, k) is None}
         if name == "summary" and t.prompt is None and t.prompt_text is None and self.llm.system_prompt:

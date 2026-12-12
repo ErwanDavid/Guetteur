@@ -60,6 +60,12 @@ tasks:
     max_input_chars: 15000
     batch_size: 10
     min_relevance: 3                # skip documents whose summary relevance is lower
+  extract_observation:
+    endpoint: local
+    model: ministral-3:3b
+    prompt: extract-observation.v1.md
+    max_input_chars: 15000
+    batch_size: 10
 
 llm_log: logs/llm.jsonl             # every LLM call; --llm-verbose adds full prompts/responses
 

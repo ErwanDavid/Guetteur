@@ -11,18 +11,19 @@ import markdown
 from markupsafe import Markup
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, literal, or_, select, union_all, update
 from sqlalchemy.orm import aliased, selectinload
 from ..config import Config
-from ..db import CorpusSummary, CorpusTranslation, Document, Entity, EntitySynonym, Mention, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
+from ..db import CorpusSummary, CorpusTranslation, Document, Entity, EntitySynonym, Mention, ObservationExtraction, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
 from ..entity_synonyms import entity_group_ids, merge_entities
 from ..library import LibraryEntry, import_entries, require_public_http_url
 from ..llm.extract import EntityType, Predicate, extract_by_id
 from ..llm.summarise import summarise_by_id
 from ..llm.translate import translate_by_id
 from ..summary_data import normalize_key_points
+from .corpus_pdf import create_corpus_pdf, export_filename
 
 log = logging.getLogger("guetteur.web")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -252,10 +253,16 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 extraction = dict(s.execute(
                     select(Document.extract_status, func.count()).group_by(Document.extract_status)
                 ).all())
+                observation_extraction = dict(s.execute(
+                    select(func.coalesce(ObservationExtraction.status, "pending"), func.count(Document.id))
+                    .outerjoin(ObservationExtraction, ObservationExtraction.document_id == Document.id)
+                    .group_by(func.coalesce(ObservationExtraction.status, "pending"))
+                ).all())
                 model_versions = model_version_counts(s)
                 s.commit()
             return {"status": "ok", "database": "ok", "counts": counts,
-                    "summary": summary, "extraction": extraction, "model_versions": model_versions}
+                    "summary": summary, "extraction": extraction, "observation_extraction": observation_extraction,
+                    "model_versions": model_versions}
         except Exception as exc:
             log.exception("status database check failed")
             raise HTTPException(503, "database unavailable") from exc
@@ -430,10 +437,11 @@ def create_app(cfg: Config, Session) -> FastAPI:
             rels = s.scalars(select(Relation).where(Relation.document_id == doc_id)).all()
             for r in rels:
                 r.subject, r.object
+            observation_extraction = d.observation_extraction
         key_points = normalize_key_points((tdata or sm.data).get("key_points", [])) if sm else []
         return TEMPLATES.TemplateResponse(
             request, "doc.html", {"section": "articles", "lang": lang, "t": tdata, "d": d, "sm": sm, "descriptions": descriptions, "key_points": key_points, "mentions": mentions, "mention_counts": mention_counts, "rels": rels,
-            "extract_failed": bool(extract_failed), "summary_failed": bool(summary_failed),
+            "observation_extraction": observation_extraction, "extract_failed": bool(extract_failed), "summary_failed": bool(summary_failed),
             "translate_failed": bool(translate_failed)}
         )
 
@@ -474,50 +482,11 @@ def create_app(cfg: Config, Session) -> FastAPI:
             documents = [documents_by_id[doc_id] for doc_id in summary.document_ids or []
                          if doc_id in documents_by_id]
 
-        displayed_text = translation.text if translation else summary.text
-        content = render_markdown(displayed_text)
-        original = (
-            f'<details><summary>Original summary</summary><div class="wiki-content">'
-            f'{render_markdown(summary.text)}</div></details>'
-            if translation else ""
-        )
-        article_links = ""
-        for document in documents:
-            label = escape(document.title or document.url)
-            if re.match(r"^https?://", document.url, flags=re.IGNORECASE):
-                label = f'<a href="{escape(document.url, quote=True)}">{label}</a>'
-            article_links += (
-                f'<li>{label} <span class="meta">{escape(document.source_id)}</span></li>'
-            )
-        article_links = article_links or "<li>No source articles are available.</li>"
-        title = f"{summary.source_id} source summary"
-        filename = re.sub(r"[^A-Za-z0-9._-]+", "-", summary.source_id).strip("-") or "source-summary"
-        html = f'''<!doctype html>
-<html lang="{escape(lang)}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{escape(title)}</title><style>
-:root{{color-scheme:light;--ink:#202a33;--muted:#66727d;--line:#d7dee3;--paper:#fff;--wash:#f3f6f7;--link:#176b78}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--wash);color:var(--ink);font:16px/1.65 Georgia,"Times New Roman",serif}}
-header,main,footer{{width:min(900px,calc(100% - 2rem));margin-inline:auto}}
-header{{padding:1.6rem 0 .8rem;border-bottom:1px solid var(--line);font:14px/1.4 system-ui,sans-serif;color:var(--muted)}}
-main{{padding:2rem 0}}article{{background:var(--paper);border:1px solid var(--line);padding:clamp(1.2rem,4vw,2.7rem)}}
-h1,h2{{font-family:system-ui,sans-serif;line-height:1.2}}h1{{font-size:2rem;margin:.2rem 0 .5rem;overflow-wrap:anywhere}}
-h2{{font-size:1.15rem;border-bottom:1px solid var(--line);padding-bottom:.45rem;margin:2.2rem 0 .8rem}}
-.meta{{color:var(--muted);font:13px/1.5 system-ui,sans-serif}}a{{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}}
-.wiki-content h1,.wiki-content h2,.wiki-content h3{{font-family:system-ui,sans-serif;line-height:1.3}}
-.wiki-content img{{max-width:100%;height:auto}}.wiki-content table{{border-collapse:collapse;max-width:100%;overflow:auto;display:block}}
-.wiki-content th,.wiki-content td{{border:1px solid var(--line);padding:.35rem .6rem;text-align:left}}
-li{{margin:.35rem 0}}details{{margin-top:1.2rem}}summary{{cursor:pointer;color:var(--link);font-family:system-ui,sans-serif}}
-footer{{padding:0 0 2rem}}@media print{{body{{background:white}}article{{border:0;padding:0}}header,footer{{width:100%}}}}
-</style></head><body><header>Guetteur <span aria-hidden="true">/</span> Source summary</header>
-<main><article><h1>{escape(title)}</h1>
-<p class="meta">{len(documents)} articles · {summary.created_at.strftime('%Y-%m-%d %H:%M')} · {escape(summary.model)} / {escape(summary.prompt_version)}</p>
-<section class="wiki-content">{content}</section>{original}
-<section><h2>Source articles</h2><ul>{article_links}</ul></section>
-</article></main><footer class="meta">Exported from Guetteur.</footer></body></html>'''
-        return HTMLResponse(
-            html,
-            headers={"Content-Disposition": f'attachment; filename="{filename}-{summary_id}.html"'},
+        template = TEMPLATES.env.get_template("corpus_pdf.html")
+        pdf = create_corpus_pdf(template, summary, translation, documents, lang)
+        return Response(
+            pdf, media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{export_filename(summary.source_id, summary_id)}"'},
         )
 
     @app.get("/entities")

@@ -207,13 +207,19 @@ tasks:
   # Each task selects an endpoint. The endpoint provides its default model;
   # a task may still specify `model` to override it.
   summary:
-    endpoint: local
+    endpoint: google
     prompt: summary.v2.md
     max_input_chars: 18000
     batch_size: 9                  # documents per run
 
+    extract_observation:
+    endpoint: google
+    model: ministral-3:3b
+    prompt: extract-observation.v1.md
+    max_input_chars: 30000
+
   extract:
-    endpoint: local
+    endpoint: google
     prompt: extract.v3.md
     max_input_chars: 18000
     batch_size: 6
@@ -222,6 +228,6 @@ tasks:
   corpus_summary:
     endpoint: google
     prompt: corpus-summary.v1.md
-    max_input_chars: 120000
+    max_input_chars: 200000
 
 web: { host: 127.0.0.1, port: 8000 }

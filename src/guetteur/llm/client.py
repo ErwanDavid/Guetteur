@@ -29,7 +29,7 @@ class LLMClient:
         self._called = False
 
     def _request(self, **kwargs):
-        if self._called and self.name in ("summary", "extract") and self.cfg.TIME_WAIT_SEC:
+        if self._called and self.name in ("summary", "extract", "extract_observation") and self.cfg.TIME_WAIT_SEC:
             time.sleep(self.cfg.TIME_WAIT_SEC)
         self._called = True
         return self.client.chat.completions.create(**kwargs)

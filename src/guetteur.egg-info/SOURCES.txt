@@ -35,6 +35,7 @@ src/guetteur/llm/summarise.py
 src/guetteur/llm/translate.py
 src/guetteur/web/__init__.py
 src/guetteur/web/app.py
+src/guetteur/web/corpus_pdf.py
 src/guetteur/web/static_export.py
 src/guetteur/web/static/cytoscape.min.js
 src/guetteur/web/static/export-site.css
@@ -43,6 +44,7 @@ src/guetteur/web/static/favicon.svg
 src/guetteur/web/static/logo.png
 src/guetteur/web/templates/base.html
 src/guetteur/web/templates/corpus.html
+src/guetteur/web/templates/corpus_pdf.html
 src/guetteur/web/templates/digest.html
 src/guetteur/web/templates/doc.html
 src/guetteur/web/templates/entities.html
@@ -53,6 +55,7 @@ src/guetteur/web/templates/sources.html
 src/importers/gp_json.py
 tests/test_collections.py
 tests/test_entity_synonyms.py
+tests/test_image_warehouse.py
 tests/test_llm_wait.py
 tests/test_pipeline.py
 tests/test_starred.py

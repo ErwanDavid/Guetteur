@@ -1,0 +1,146 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from typer.testing import CliRunner
+
+from guetteur.cli import app
+from guetteur.config import Config
+from guetteur.db import Document, ObservationExtraction, export_to_sqlite, make_session_factory, restore_from_sqlite
+from guetteur.llm.observation import extract_pending_observations
+from guetteur.web.app import create_app
+
+
+def observation(evidence="A triangle over Paris"):
+    return {"observation": "A triangle", "location": {"country": "France", "city": "Paris", "details": None},
+            "date": None, "time": None, "duration": None, "witnesses": [], "characteristics": ["triangular"],
+            "evidence": evidence}
+
+
+class Client:
+    def __init__(self, outputs):
+        self.outputs = iter(outputs)
+        self.requests = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=next(self.outputs)))])
+
+
+@pytest.fixture
+def env(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/db.sqlite3")
+    cfg = Config(tasks={"extract_observation": {"prompt_text": "Extract observations", "prompt_version": "v1",
+                                               "max_input_chars": 200, "batch_size": 5}},
+                 llm_log=str(tmp_path / "llm.jsonl"))
+    with S() as s:
+        s.add(Document(source_id="source", url="https://example.test/1", title="Report",
+                       content_text="A triangle over Paris. Then A light over Paris.", content_hash="hash"))
+        s.commit()
+    return cfg, S
+
+
+def test_extract_multiple_status_and_backup(env, tmp_path):
+    cfg, S = env
+    c = Client([json.dumps({"observations": [observation(), observation("A light over Paris")]})])
+    assert extract_pending_observations(cfg, S, client=c) == (1, 0)
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction))
+        assert row.status == "done" and row.attempts == 1
+        assert len(row.data) == 2 and row.data[0]["location"]["city"] == "Paris"
+        assert row.prompt_version == "v1"
+    assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
+    client = TestClient(create_app(cfg, S))
+    assert client.get("/status").json()["observation_extraction"] == {"done": 1}
+    page = client.get("/doc/1")
+    assert "A triangle" in page.text and "Observations" in page.text
+    path = export_to_sqlite(str(S.kw["bind"].url), tmp_path / "backup.sqlite3")
+    target = f"sqlite:///{tmp_path}/restored.sqlite3"
+    assert restore_from_sqlite(target, path)["observation_extraction"] == 1
+    with make_session_factory(target)() as s:
+        assert s.scalar(select(ObservationExtraction)).data[0]["evidence"] == "A triangle over Paris"
+
+
+def test_invalid_response_retries_and_force_preserves_previous_data(env):
+    cfg, S = env
+    good = json.dumps({"observations": [observation()]})
+    assert extract_pending_observations(cfg, S, client=Client([good])) == (1, 0)
+    assert extract_pending_observations(cfg, S, client=Client(['{"observations": [}']), force=True) == (0, 1)
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction))
+        assert row.status == "failed" and row.attempts == 2 and row.data[0]["observation"] == "A triangle"
+        assert row.error
+    assert extract_pending_observations(cfg, S, client=Client([json.dumps({"observations": [
+        observation("invented evidence")]})])) == (0, 1)
+    assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
+    assert extract_pending_observations(cfg, S, client=Client(['{"observations": []}']), force=True) == (1, 0)
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction))
+        assert row.status == "done" and row.attempts == 4 and row.data == [] and row.error is None
+
+
+def test_pending_and_invalid_document_are_visible(env):
+    cfg, S = env
+    client = TestClient(create_app(cfg, S))
+    assert client.get("/status").json()["observation_extraction"] == {"pending": 1}
+    assert "pending" in client.get("/doc/1").text
+    c = Client(['{"observations": [{"observation":"incomplete"}]}'])
+    assert extract_pending_observations(cfg, S, client=c) == (0, 1)
+    assert client.get("/status").json()["observation_extraction"] == {"failed": 1}
+    assert "Last extraction failed" in client.get("/doc/1").text
+
+
+def test_chunking_and_full_document(env):
+    cfg, S = env
+    cfg.tasks["extract_observation"].max_input_chars = 25
+    first = json.dumps({"observations": [observation()]})
+    second = json.dumps({"observations": [observation("A light over Paris")]})
+    assert extract_pending_observations(cfg, S, client=Client([first, second])) == (1, 0)
+    with S() as s:
+        assert len(s.scalar(select(ObservationExtraction)).data) == 2
+
+
+def test_command_and_invalid_limit():
+    runner = CliRunner()
+    help_result = runner.invoke(app, ["extract_observation", "--help"])
+    assert help_result.exit_code == 0 and "--force" in help_result.output
+    assert runner.invoke(app, ["extract_observation", "--limit", "0"]).exit_code != 0
+
+
+def test_config_inherits_extract_endpoint(tmp_path):
+    cfg = Config(endpoints={"remote": {"base_url": "https://example.test/v1", "model": "vision"}},
+                 tasks={"extract": {"endpoint": "remote", "model": "analysis"}})
+    task, profile = cfg.task("extract_observation")
+    assert task.prompt.endswith("extract-observation.v1.md")
+    assert profile.model == "analysis" and profile.base_url == "https://example.test/v1"
+
+
+def test_existing_database_migrates_and_exports_without_observation_table(tmp_path):
+    source = f"sqlite:///{tmp_path}/old.sqlite3"
+    S = make_session_factory(source)
+    with S() as s:
+        s.add(Document(source_id="source", url="u", content_hash="hash"))
+        s.commit()
+        s.execute(text("DROP TABLE observation_extraction"))
+        s.commit()
+    backup = export_to_sqlite(source, tmp_path / "old-backup.sqlite3")
+    target = f"sqlite:///{tmp_path}/target.sqlite3"
+    assert restore_from_sqlite(target, backup)["observation_extraction"] == 0
+    S = make_session_factory(source)
+    with S() as s:
+        assert s.scalar(select(ObservationExtraction)) is None
+        assert s.query(Document).count() == 1
+
+
+def test_deleting_document_removes_observations(env):
+    cfg, S = env
+    assert extract_pending_observations(
+        cfg, S, client=Client([json.dumps({"observations": [observation()]})])
+    ) == (1, 0)
+    with S() as s:
+        s.delete(s.get(Document, 1))
+        s.commit()
+        assert s.scalar(select(ObservationExtraction)) is None

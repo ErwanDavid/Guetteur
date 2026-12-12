@@ -80,6 +80,21 @@ Document.translations = relationship("Translation", cascade="all, delete-orphan"
 Document.mentions = relationship("Mention", cascade="all, delete-orphan", lazy="select")
 Document.relations = relationship("Relation", cascade="all, delete-orphan", lazy="select")
 Document.descriptions = relationship("DocumentDescription", cascade="all, delete-orphan", lazy="select")
+Document.observation_extraction = relationship("ObservationExtraction", cascade="all, delete-orphan",
+                                             uselist=False, lazy="select")
+
+
+class ObservationExtraction(Base):
+    __tablename__ = "observation_extraction"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(10), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[list] = mapped_column(JSON, default=list)
+    model: Mapped[str | None] = mapped_column(String(100))
+    prompt_version: Mapped[str | None] = mapped_column(String(20))
+    error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class DocumentDescription(Base):
@@ -265,7 +280,7 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
         with source_engine.connect().execution_options(**conn_opts) as src, dest_engine.begin() as out:
             present = set(inspect(src).get_table_names())
             for table in Base.metadata.sorted_tables:
-                if table.name in {"document_description", "entity_synonym"} and table.name not in present:
+                if table.name in {"document_description", "entity_synonym", "observation_extraction"} and table.name not in present:
                     continue
                 if table.name == "document":
                     columns = {column["name"] for column in inspect(src).get_columns(table.name)}

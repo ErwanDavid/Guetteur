@@ -12,6 +12,7 @@ from .entity_recalculate import recalculate_entities
 from .ingest import run_source
 from .library import import_library
 from .llm.extract import extract_pending
+from .llm.observation import extract_pending_observations
 from .llm.corpus import corpus_summarise, translate_corpus_summaries
 from .llm.summarise import summarise_pending
 from .llm.translate import translate_pending
@@ -403,6 +404,9 @@ def status(config: str = Cfg):
         typer.echo("database: ok  " + ", ".join(f"{count} {name}" for name, count in counts.items()))
         typer.echo("summary: " + ", ".join(f"{name}={count}" for name, count in data["summary"].items()))
         typer.echo("extraction: " + ", ".join(f"{name}={count}" for name, count in data["extraction"].items()))
+        if "observation_extraction" in data:
+            typer.echo("observations: " + ", ".join(
+                f"{name}={count}" for name, count in data["observation_extraction"].items()))
         versions = data["model_versions"]
         for task in ("summary", "extraction", "translation", "corpus_summary", "corpus_translation"):
             distribution = ", ".join(
@@ -437,6 +441,22 @@ def extract(
     _setup(ctx.obj["debug"])
     cfg = _cfg(config)
     typer.echo(f"{extract_pending(cfg, make_session_factory(cfg.storage.url), limit, force=force)} extracted")
+
+
+@app.command("extract_observation")
+def extract_observation(
+    ctx: typer.Context,
+    limit: int = typer.Option(None, "--limit", min=1, help="Maximum number of documents."),
+    force: bool = typer.Option(False, "--force", help="Re-extract documents, including after three failures."),
+    config: str = Cfg,
+):
+    """Extract reported observations into structured JSON."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    done, failed = extract_pending_observations(cfg, make_session_factory(cfg.storage.url), limit, force=force)
+    typer.echo(f"{done} documents extracted, {failed} failed")
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command("recalculate-entity")

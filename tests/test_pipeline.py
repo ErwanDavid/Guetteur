@@ -1,8 +1,10 @@
 import json
 import logging
 import sys
+from io import BytesIO
 from types import SimpleNamespace
 import pytest
+from pypdf import PdfReader
 from guetteur.config import Config, Source, load_config
 from guetteur.db import CorpusSummary, CorpusTranslation, Document, Entity, Mention, Relation, SourceState, Summary, archive_and_reset, make_session_factory
 from guetteur.ingest import _document_title, run_source
@@ -120,7 +122,7 @@ def test_corpus_defaults_to_war_ufo_pursue_source(tmp_path):
     assert "Default source summary" not in other_response.text
 
 
-def test_corpus_summary_export_has_wiki_content_and_original_links(tmp_path):
+def test_corpus_summary_export_has_pdf_content_and_original_links(tmp_path):
     S = make_session_factory(f"sqlite:///{tmp_path}/corpus-export.db")
     with S() as s:
         document = Document(
@@ -131,13 +133,13 @@ def test_corpus_summary_export_has_wiki_content_and_original_links(tmp_path):
         s.flush()
         summary = CorpusSummary(
             source_id="news-source", limit=10, document_ids=[document.id], model="test-model",
-            prompt_version="v1", text="English corpus summary",
+            prompt_version="v1", text="# English chapter\n\nEnglish corpus summary",
         )
         s.add(summary)
         s.flush()
         s.add(CorpusTranslation(
             corpus_summary_id=summary.id, lang="fr", model="test-model", prompt_version="v1",
-            text="Résumé du corpus",
+            text="# Chapitre français\n\nRésumé du corpus",
         ))
         s.commit()
         summary_id = summary.id
@@ -147,12 +149,168 @@ def test_corpus_summary_export_has_wiki_content_and_original_links(tmp_path):
     response = client.get(f"/corpus/{summary_id}/export")
 
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/html")
-    assert f'filename="news-source-{summary_id}.html"' in response.headers["content-disposition"]
-    assert "Résumé du corpus" in response.text
-    assert "English corpus summary" in response.text
-    assert "Original report" in response.text
-    assert 'href="https://original.example/report?id=1&amp;lang=en"' in response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert f'filename="news-source-{summary_id}.pdf"' in response.headers["content-disposition"]
+    assert response.content.startswith(b"%PDF-")
+    pdf = PdfReader(BytesIO(response.content))
+    text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert "Chapitre français" in text
+    assert "Résumé du corpus" in text
+    assert "English chapter" not in text
+    assert "English corpus summary" not in text
+    assert "Original report" in text
+    assert "Documents originaux" in text
+    assert "https://original.example/report?id=1&lang=en" in text
+    links = [annotation.get_object().get("/A", {}).get("/URI")
+             for page in pdf.pages for annotation in page.get("/Annots", [])]
+    assert "https://original.example/report?id=1&lang=en" in links
+    outlines = str(pdf.outline)
+    assert "Chapitre français" in outlines
+    assert "Documents originaux" in outlines
+    client.cookies.set("lang", "en")
+    response = client.get(f"/corpus/{summary_id}/export")
+    english_pdf = PdfReader(BytesIO(response.content))
+    english_text = "\n".join(page.extract_text() for page in english_pdf.pages)
+    assert "English corpus summary" in english_text
+    assert "Résumé du corpus" not in english_text
+
+
+def test_corpus_pdf_long_summary_fallback_missing_documents_and_invalid_links(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus-long.db")
+    long_url = "https://original.example/" + "long-path-" * 30 + "end"
+    with S() as s:
+        docs = [
+            Document(source_id="source", url=long_url,
+                     title="Premier document", content_hash="first"),
+            Document(source_id="source", url="javascript:alert(1)",
+                     title="Unsafe document", content_hash="second"),
+        ]
+        s.add_all(docs)
+        s.flush()
+        summary = CorpusSummary(
+            source_id="source", limit=3, document_ids=[docs[1].id, 99999, docs[0].id],
+            model="test", prompt_version="v1",
+            text="# Chapter one\n\n" + ("Long paragraph with evidence. " * 1200) + "\n\n## Final chapter\n\nEnd.",
+        )
+        s.add(summary)
+        s.commit()
+        summary_id = summary.id
+        document_ids = [doc.id for doc in docs]
+    client = TestClient(create_app(Config(), S))
+    client.cookies.set("lang", "fr")
+    response = client.get(f"/corpus/{summary_id}/export")
+    pdf = PdfReader(BytesIO(response.content))
+    assert len(pdf.pages) > 1
+    text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert "Chapter one" in text and "Final chapter" in text
+    assert "Synthèse originale" not in text
+    assert "Documents référencés indisponibles" in text and "99999" in text
+    assert text.index("Unsafe document") < text.index("Premier document")
+    assert all(f"[{doc_id}]" in text for doc_id in document_ids)
+    links = [annotation.get_object().get("/A", {}).get("/URI")
+             for page in pdf.pages for annotation in page.get("/Annots", [])]
+    assert long_url in links
+    assert long_url in "".join(text.split())
+    assert "javascript:alert(1)" not in links
+    assert client.get("/corpus/999999/export").status_code == 404
+
+
+def test_corpus_page_labels_pdf_export(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus-page.db")
+    with S() as s:
+        s.add(CorpusSummary(source_id="war-ufo-pursue-r1", limit=1, document_ids=[], model="test",
+                            prompt_version="v1", text="Summary"))
+        s.commit()
+    client = TestClient(create_app(Config(), S))
+    assert "Export PDF" in client.get("/corpus").text
+    client.cookies.set("lang", "fr")
+    assert "Exporter en PDF" in client.get("/corpus").text
+
+
+def test_corpus_pdf_empty_references_and_resource_fetch_denied(tmp_path):
+    from guetteur.web.corpus_pdf import deny_resource_fetch
+
+    with pytest.raises(ValueError, match="resource fetch is disabled"):
+        deny_resource_fetch("file:///etc/passwd")
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus-empty.db")
+    with S() as s:
+        summary = CorpusSummary(source_id="source", limit=1, document_ids=[], model="test",
+                                prompt_version="v1", text="Summary without documents.")
+        s.add(summary)
+        s.commit()
+        summary_id = summary.id
+    response = TestClient(create_app(Config(), S)).get(f"/corpus/{summary_id}/export")
+    assert response.status_code == 200
+    text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+    assert "No original documents are available for this summary." in text
+
+
+def test_corpus_pdf_citations_include_each_source_in_selected_language(tmp_path):
+    S = make_session_factory(f"sqlite:///{tmp_path}/corpus-citations.db")
+    with S() as s:
+        docs = [
+            Document(source_id="source", url="https://example.org/first?x=1&y=2",
+                     title="First <report>", content_hash="first"),
+            Document(source_id="source", url="https://example.org/second",
+                     title="Second document", content_hash="second"),
+        ]
+        s.add_all(docs)
+        s.flush()
+        first, second = (doc.id for doc in docs)
+        summary = CorpusSummary(
+            source_id="source", limit=2, document_ids=[first, second], model="test", prompt_version="v1",
+            text=f"Original [{first}, {second}] and [{first}]. Unknown [99999].",
+        )
+        s.add(summary)
+        s.flush()
+        s.add(CorpusTranslation(corpus_summary_id=summary.id, lang="fr", model="test", prompt_version="v1",
+                                text=f"Traduction [{first}, {second}]."))
+        s.commit()
+        summary_id = summary.id
+    client = TestClient(create_app(Config(), S))
+    client.cookies.set("lang", "fr")
+    response = client.get(f"/corpus/{summary_id}/export")
+    assert response.status_code == 200
+    pdf = PdfReader(BytesIO(response.content))
+    text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert text.count("First <report>") == 2  # one inline citation and one source entry
+    assert text.count("Second document") == 2
+    assert "[99999]" not in text
+    links = [annotation.get_object().get("/A", {}).get("/URI")
+             for page in pdf.pages for annotation in page.get("/Annots", [])]
+    assert links.count("https://example.org/first?x=1&y=2") >= 2
+    assert links.count("https://example.org/second") >= 2
+    client.cookies.set("lang", "en")
+    response = client.get(f"/corpus/{summary_id}/export")
+    pdf = PdfReader(BytesIO(response.content))
+    text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert "[99999]" in text
+    assert text.count("First <report>") == 3
+    assert text.count("Second document") == 2
+
+
+def test_citation_markup_preserves_links_code_and_unknown_ids():
+    from bs4 import BeautifulSoup
+    from guetteur.web.app import render_markdown
+    from guetteur.web.corpus_pdf import render_citations
+
+    documents = [
+        SimpleNamespace(id=835, title='Source <name>', url='https://example.org/a?x=1&y=2'),
+        SimpleNamespace(id=836, title='Unsafe', url='javascript:alert(1)'),
+    ]
+    html = render_markdown(
+        'Plain [835, 836, 999] and **[835]** and [835](https://other.example). '
+        '`[835]` [999] and <script>alert(1)</script>'
+    )
+    soup = BeautifulSoup(str(render_citations(html, documents)), "html.parser")
+    assert len(soup.select(".citation-source")) == 3
+    assert len(soup.select('a[href="https://example.org/a?x=1&y=2"]')) == 3
+    assert soup.select_one('a[href="https://other.example"]').get_text() == "835"
+    assert soup.code.get_text() == "[835]"
+    assert "[999]" in soup.get_text()
+    assert not soup.find("script")
+    assert not soup.select('a[href^="javascript:"]')
+    assert soup.select_one(".citation-source").get_text().count("Source <name>") == 1
 
 
 def test_voir_title_uses_first_20_context_characters():
