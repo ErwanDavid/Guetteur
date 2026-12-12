@@ -1,6 +1,8 @@
 from __future__ import annotations
 import logging
+import json
 from pathlib import Path
+import sqlite3
 import typer
 from sqlalchemy import func
 from .config import load_config
@@ -17,8 +19,96 @@ from .logging_config import configure_logging
 from .web.static_export import export_website
 
 app = typer.Typer(help="Guetteur - UAP/UFO intelligence monitor")
+images_app = typer.Typer(help="Manage the local image warehouse.")
+app.add_typer(images_app, name="images")
 STATE = {"llm_verbose": False}
 Cfg = typer.Option(None, "--config", "-c", help="Path to config.yaml")
+ImageCfg = typer.Option(Path("image_sources.json"), "--config", "-c", help="Image warehouse JSON config.")
+
+
+@images_app.command("init")
+def images_init(config: Path = ImageCfg, fake: bool = typer.Option(False, "--fake", help="Add a synthetic placeholder.")):
+    """Create the image directory and SQLite database."""
+    from contextlib import closing
+    from .image_warehouse import connect, load_image_config, seed_fake
+    try:
+        cfg = load_image_config(config)
+        with closing(connect(cfg)):
+            pass
+        typer.echo(f"database: {cfg['database']}\nimages: {cfg['image_directory']}")
+        if fake:
+            image_id, created = seed_fake(cfg)
+            typer.echo(f"synthetic placeholder: image {image_id} ({'new' if created else 'existing'})")
+    except (OSError, ValueError, sqlite3.Error) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
+
+
+@images_app.command("import")
+def images_import(
+    path: Path = typer.Argument(..., help="Local PNG, JPEG, GIF, or WebP file."),
+    source: str = typer.Option(..., "--source", help="Source ID in the image config."),
+    page_url: str = typer.Option(None, "--page-url", help="URL of the source page."),
+    image_url: str = typer.Option(None, "--image-url", help="Original image URL."),
+    metadata: Path = typer.Option(None, "--metadata", help="JSON file containing additional provenance."),
+    fake: bool = typer.Option(False, "--fake", help="Mark this observation as synthetic."),
+    config: Path = ImageCfg,
+):
+    """Copy a local image into the warehouse and record its provenance."""
+    from .image_warehouse import import_image, load_image_config
+    try:
+        extra = json.loads(metadata.read_text(encoding="utf-8")) if metadata else {}
+        image_id, created = import_image(load_image_config(config), path, source, page_url=page_url,
+                                         image_url=image_url, metadata=extra, is_fake=fake)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"image {image_id}: {'stored' if created else 'duplicate'}; provenance recorded")
+
+
+@images_app.command("list")
+def images_list(config: Path = ImageCfg):
+    """List stored images and the number of source observations."""
+    from contextlib import closing
+    from .image_warehouse import connect, load_image_config
+    try:
+        with closing(connect(load_image_config(config))) as db:
+            rows = db.execute("""
+                SELECT images.id, images.sha256, images.relative_path, images.media_type,
+                       images.size_bytes, COUNT(image_observations.id) AS observations,
+                       SUM(image_observations.is_fake) AS fake_observations
+                FROM images LEFT JOIN image_observations ON image_observations.image_id = images.id
+                GROUP BY images.id ORDER BY images.id
+            """).fetchall()
+            typer.echo(json.dumps([dict(row) for row in rows], indent=2))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
+
+
+@images_app.command("show")
+def images_show(image_id: int = typer.Argument(...), config: Path = ImageCfg):
+    """Show an image and all recorded provenance."""
+    from contextlib import closing
+    from .image_warehouse import connect, load_image_config
+    try:
+        with closing(connect(load_image_config(config))) as db:
+            row = db.execute("SELECT * FROM images WHERE id = ?", (image_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"image not found: {image_id}")
+            result = dict(row)
+            result["observations"] = []
+            for observation in db.execute(
+                "SELECT * FROM image_observations WHERE image_id = ? ORDER BY id", (image_id,)
+            ):
+                entry = dict(observation)
+                entry["source_snapshot"] = json.loads(entry["source_snapshot"])
+                entry["metadata"] = json.loads(entry["metadata"])
+                result["observations"].append(entry)
+            typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
 
 
 @app.callback()

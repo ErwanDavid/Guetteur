@@ -1,0 +1,61 @@
+{
+  "database": "image_data/catalog.sqlite3",
+  "image_directory": "image_data/images",
+  "sources": [
+    {
+      "id": "synthetic",
+      "name": "Synthetic placeholders",
+      "type": "synthetic",
+      "description": "Locally generated test images, not sightings.",
+      "access": "No external source."
+    },
+    {
+      "id": "google-images",
+      "name": "Google Images",
+      "type": "image_search",
+      "url": "https://www.google.com/search?tbm=isch&q=UFO+UAP+sighting",
+      "description": "Image discovery; follow results to their original source and context.",
+      "access": "Search results may be copyrighted; verify rights at the original source."
+    },
+    {
+      "id": "nuforc",
+      "name": "National UFO Reporting Center",
+      "type": "sighting_reports",
+      "url": "https://nuforc.org/subndx/",
+      "description": "Independent U.S. sighting-report database.",
+      "access": "The site returned HTTP 403 during verification; image availability, access and reuse terms could not be verified."
+    },
+    {
+      "id": "geipan",
+      "name": "GEIPAN",
+      "type": "official_case_database",
+      "url": "https://www.cnes-geipan.fr/fr/recherche/cas",
+      "description": "French public case files from CNES's unidentified aerospace phenomena study group.",
+      "access": "GEIPAN's legal terms restrict extraction and reproduction; seek permission before building a dataset. See https://www.cnes-geipan.fr/fr/mentions_legales."
+    },
+    {
+      "id": "aaro",
+      "name": "All-domain Anomaly Resolution Office",
+      "type": "official_media",
+      "url": "https://www.aaro.mil/UAP-Cases/Official-UAP-Imagery/",
+      "description": "U.S. government UAP information, case resolutions and released imagery.",
+      "access": "The imagery page returned HTTP 403 during verification; current access, downloads and individual media rights remain unverified. Some materials are video."
+    },
+    {
+      "id": "project-blue-book",
+      "name": "Project Blue Book, U.S. National Archives",
+      "type": "historical_archive",
+      "url": "https://www.archives.gov/research/military/air-force/ufos",
+      "description": "Historical Air Force sighting investigations, including photographs on the final two microfilm rolls.",
+      "access": "Do not assume the photographs are downloadable online; check archive access and individual rights."
+    },
+    {
+      "id": "wikimedia-commons",
+      "name": "Wikimedia Commons",
+      "type": "media_archive",
+      "url": "https://commons.wikimedia.org/wiki/Category:Pictures_of_UFOs",
+      "description": "Images and media related to UFOs, including illustrations and historical material.",
+      "access": "Check each file's license, attribution requirements and provenance."
+    }
+  ]
+}

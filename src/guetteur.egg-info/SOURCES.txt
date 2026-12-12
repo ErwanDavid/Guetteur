@@ -8,6 +8,7 @@ src/guetteur/daemon.py
 src/guetteur/db.py
 src/guetteur/entity_recalculate.py
 src/guetteur/entity_synonyms.py
+src/guetteur/image_warehouse.py
 src/guetteur/ingest.py
 src/guetteur/keywords.py
 src/guetteur/library.py

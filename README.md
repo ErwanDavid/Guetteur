@@ -56,6 +56,58 @@ Commands write timestamped logs to `log/guetteur.log` relative to the current
 working directory and also print logs to the console. The log file rotates at
 5 MiB, retaining up to five previous files.
 
+## Image warehouse (first stage)
+
+The separate [image source catalog](image_sources.json) lists search and archive
+starting points, their access caveats, and the local warehouse paths. These are
+discovery links, not automated collectors. Search results are not the original
+source: record the original page and image URLs and check each site's access and
+reuse terms before obtaining an image. An image's presence in a UAP archive does
+not establish what it depicts.
+
+Initialize the SQLite catalog and content-addressed image directory, optionally
+with a clearly labeled synthetic 1-by-1 GIF placeholder:
+
+```bash
+guetteur images init --fake
+guetteur images list
+guetteur images show 1
+```
+
+By default the database is `image_data/catalog.sqlite3` and files are in
+`image_data/images/`; both are ignored by Git. Paths in the JSON file are resolved
+relative to that file, not the current working directory. Supply `--config path/to/image_sources.json`
+to any `images` command to use another catalog. Back up the database **and** image
+directory together.
+
+Import a local file after obtaining it lawfully:
+
+```bash
+guetteur images import ./photo.jpg --source nuforc \
+  --page-url 'https://example.org/case' \
+  --image-url 'https://example.org/photo.jpg' \
+  --metadata ./photo-metadata.json
+guetteur images list
+guetteur images show 1
+```
+
+The optional metadata file is a JSON object; preserve available details such as
+photographer, observation date and place, case number, caption, rights and license,
+and how the image was obtained. Use `--fake` on synthetic imports. Each import
+records a separate observation, including the original filename, URLs, timestamp,
+metadata and a snapshot of the configured source. Files are stored once by their
+SHA-256 hash, even when discovered through multiple sources. This detects identical
+bytes, not visually similar, edited or re-encoded copies. Re-importing an identical
+file restores it if the stored copy is missing and reports a corrupted stored copy.
+PNG, JPEG, GIF and WebP signatures are accepted; imports do not fully validate or
+decode images. Treat downloaded files and metadata as untrusted.
+
+The synthetic placeholder is explicitly marked as fake and is not a sighting.
+Repeated imports, including repeated `init --fake` commands, record additional
+observations. The catalog is separate from the existing document database; no images
+are downloaded automatically, sent to a model, scored or reviewed in this first
+stage. Vision-model analysis and manual curation remain future work.
+
 ## Commands
 
 ### Run the scheduled service and web interface

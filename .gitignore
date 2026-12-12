@@ -8,3 +8,4 @@ __pycache__/
 exports/
 *.bin
 *.sqlite3
+image_data/
