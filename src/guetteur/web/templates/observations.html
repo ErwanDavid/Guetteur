@@ -1,0 +1,47 @@
+{% extends "base.html" %}{% block body %}
+<h2>Observations</h2>
+<p class="meta">{{total}} observation{{'s' if total != 1 else ''}}</p>
+<link rel="stylesheet" href="/static/leaflet.css">
+<link rel="stylesheet" href="/static/MarkerCluster.css">
+<link rel="stylesheet" href="/static/observation-map.css">
+<section aria-labelledby="map-heading">
+ <div class="observation-map-heading"><h3 id="map-heading">Observation map</h3><span id="observation-map-count" class="meta" role="status">Loading locations...</span></div>
+ <div id="observation-map" aria-label="Map of observation locations"></div>
+ <p id="observation-map-message" class="meta">Locations are approximate city centers.</p>
+</section>
+<script src="/static/leaflet.js"></script>
+<script src="/static/leaflet.markercluster.js"></script>
+<script src="/static/observation-map.js" defer></script>
+{% if rows %}
+<div class="table-wrap">
+<table class="observation-table">
+ <thead><tr>
+  <th>Observation</th><th>Country</th><th>City</th><th>Location details</th><th>Date</th><th>Time</th><th>Duration</th><th>Witnesses</th><th>Characteristics</th><th>Reported evidence</th><th>Source</th><th>Extraction</th>
+ </tr></thead>
+ <tbody>
+ {% for observation, extraction, document in rows %}
+ <tr>
+  <td class="observation-name"><strong>{{observation.observation}}</strong><div class="meta">Observation {{observation.id}}</div></td>
+  <td>{{observation.country or 'Unknown'}}</td>
+  <td>{{observation.city or 'Unknown'}}</td>
+  <td class="location-details">{{observation.location_details or 'Unknown'}}</td>
+  <td>{{observation.date or 'Unknown'}}</td>
+  <td>{{observation.time or 'Unknown'}}</td>
+  <td>{{observation.duration or 'Unknown'}}</td>
+  <td>{{observation.witnesses|join(', ') if observation.witnesses else 'None recorded'}}</td>
+  <td>{{observation.characteristics|join(', ') if observation.characteristics else 'None recorded'}}</td>
+  <td class="evidence"><q>{{observation.evidence}}</q></td>
+  <td class="source-column"><a href="/doc/{{document.id}}#observations">{{document.title or document.url}}</a><div class="meta">{{document.source_id}}</div></td>
+  <td class="status-column">{{extraction.status}} · {{extraction.attempts}} attempt(s){% if extraction.model %}<div class="meta">{{extraction.model}} / {{extraction.prompt_version}}</div>{% endif %}<div class="meta">{{extraction.updated_at}}</div>{% if extraction.error %}<div class="err">{{extraction.error}}</div>{% endif %}</td>
+ </tr>
+ {% endfor %}
+ </tbody>
+</table>
+</div>
+{% else %}<p class="meta">No observations found.</p>{% endif %}
+{% if pages > 1 %}<nav class="pagination" aria-label="Observation pages">
+ {% if page > 1 %}<a rel="prev" href="/observations?page={{page - 1}}">Previous</a>{% endif %}
+ <span class="meta">Page {{page}} of {{pages}} · {{total}} observations</span>
+ {% if page < pages %}<a rel="next" href="/observations?page={{page + 1}}">Next</a>{% endif %}
+</nav>{% endif %}
+{% endblock %}

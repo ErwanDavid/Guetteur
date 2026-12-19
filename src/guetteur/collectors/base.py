@@ -1,12 +1,32 @@
 from __future__ import annotations
 import hashlib
 import re
+import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import httpx
 import trafilatura
 from ..config import Config, Source
 from ..keywords import matching_keywords
+
+_fetch_lock = threading.Lock()
+_last_fetch_finished = None
+
+
+@contextmanager
+def file_fetch_interval():
+    global _last_fetch_finished
+    with _fetch_lock:
+        if _last_fetch_finished is not None:
+            remaining = 5 - (time.monotonic() - _last_fetch_finished)
+            if remaining > 0:
+                time.sleep(remaining)
+        try:
+            yield
+        finally:
+            _last_fetch_finished = time.monotonic()
 
 
 @dataclass
@@ -34,11 +54,15 @@ class Collector:
         )
 
     def fetch(self) -> list[RawItem]:
+        return list(self.iter_fetch())
+
+    def iter_fetch(self):
         raise NotImplementedError
 
     def fetch_page_text(self, url: str) -> str:
-        r = self.client.get(url)
-        r.raise_for_status()
+        with file_fetch_interval():
+            r = self.client.get(url)
+            r.raise_for_status()
         if "pdf" in r.headers.get("content-type", "") or url.lower().endswith(".pdf"):
             return pdf_text(r.content)
         return trafilatura.extract(r.text, include_comments=False) or ""

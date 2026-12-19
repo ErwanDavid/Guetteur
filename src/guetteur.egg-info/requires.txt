@@ -19,5 +19,8 @@ yt-dlp
 markdown
 beautifulsoup4
 
+[tts]
+piper-tts
+
 [wsgi]
 a2wsgi

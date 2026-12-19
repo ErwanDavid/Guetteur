@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<div class="article-heading"><form method="post" action="/doc/{{d.id}}/star"><button class="star-button" type="submit" aria-pressed="{{'true' if d.starred else 'false'}}" aria-label="{{'Unstar' if d.starred else 'Star'}} article" title="{{'Unstar' if d.starred else 'Star'}} article">{{ ('&#9733;' if d.starred else '&#9734;') | safe }}</button></form><h2>{{(t and t.get('title')) or d.title}}</h2></div>
+<div class="article-heading"><form class="doc-star-form" method="post" action="/doc/{{d.id}}/star"><button class="star-button" type="submit" aria-pressed="{{'true' if d.starred else 'false'}}" aria-label="{{'Unstar' if d.starred else 'Star'}} article" title="{{'Unstar' if d.starred else 'Star'}} article">{{ ('&#9733;' if d.starred else '&#9734;') | safe }}</button></form><h2>{{(t and t.get('title')) or d.title}}</h2></div>
 <div class="meta">{{d.source_id}} · {{d.kind}} · {{d.published_at or d.fetched_at}} · <a href="{{d.url}}">original</a></div>
 {% if d.tags %}<p class="meta">Tags: {% for tag in d.tags %}<span class="tag">{{tag}}</span>{% endfor %}</p>{% endif %}
 <form method="post" action="/doc/{{d.id}}/delete" onsubmit="return confirm('Delete this document and its summary? This cannot be undone.');">
@@ -9,8 +9,10 @@
 <p class="meta"><a href="{{description.source_url}}">Source page</a> · {{description.fetched_at}}</p>
 <div style="white-space:pre-wrap">{{description.text}}</div></div>{% endfor %}
 {% if sm %}<div class="card"><span class="score s-mid" title="relevance">{{sm.relevance}}</span>{% if sm.strangeness is not none %}<span class="score s-mid" title="strangeness">👽{{sm.strangeness}}</span> <span class="meta">strangeness{% if sm.data.get('strangeness_reasons') %}: {{(t.get('strangeness_reasons') if t and t.get('strangeness_reasons') else sm.data.strangeness_reasons)|join(', ')}}{% endif %}</span>{% endif %}
-<p>{{(t and t.get('summary')) or sm.data.summary}}</p>
+{% set tr_summary = t and t.get('summary') %}<div class="tts-box"><p class="tts-text">{{tr_summary or sm.data.summary}}</p><button type="button" class="tts" data-lang="{{'fr-FR' if tr_summary else 'en-US'}}" title="Read aloud">{{'🔊 FR' if tr_summary else '🔊 EN'}}</button></div>
 {% if key_points %}<ul>{% for k in key_points %}<li>{{k}}</li>{% endfor %}</ul>{% endif %}
+{% if audio_lang %}<div class="meta">{% if audio_ready %}<audio controls preload="none" src="/doc/{{d.id}}/audio/{{audio_lang}}"></audio> {% endif %}{% if tts_failed %}<span class="err">Audio generation failed; see the logs.</span>{% endif %}
+<form method="post" action="/doc/{{d.id}}/tts/{{audio_lang}}" style="display:inline"><button type="submit" onclick="this.textContent='Generating audio…';">{{'Regenerate audio' if audio_ready else 'Generate audio'}} ({{audio_lang|upper}})</button></form></div>{% endif %}
 {% if sm.data.get('claims') %}<h4>Claims</h4><ul>{% for c in sm.data.claims %}<li>{{(t.get('claims', [])[loop.index0] if t and t.get('claims', [])|length > loop.index0 else c.claim)}} <span class="meta">— {{c.source}} {{'(verified)' if c.verified else '(unverified)'}}</span></li>{% endfor %}</ul>{% endif %}
 <p class="meta">{{(t and t.get('credibility_notes')) or sm.data.get('credibility_notes','')}} · {{sm.model}} / {{sm.prompt_version}}{% if t %} · {{lang}} translation{% endif %}</p>
 {% if summary_failed %}<p class="err">Summary failed; the previous one was kept. See the logs.</p>{% endif %}
@@ -31,10 +33,30 @@
 <p class="meta">Not extracted yet (status: {{d.extract_status}}{% if d.extract_attempts %}, {{d.extract_attempts}} attempt(s){% endif %}).
 {% if extract_failed %}<span class="err">Extraction failed; see the logs.</span>{% endif %}</p>
 <form method="post" action="/doc/{{d.id}}/extract"><button type="submit" onclick="this.textContent='Extracting…';">Extract now</button></form></div>{% endif %}
-<div class="card"><h4>Observations</h4>
+<div class="card" id="observations"><h4>Observations{% if observation_extraction and observation_extraction.data %} ({{observation_extraction.data|length}}){% endif %}</h4>
 <p class="meta">Status: {{ observation_extraction.status if observation_extraction else 'pending' }}{% if observation_extraction %} · {{ observation_extraction.attempts }} attempt(s){% if observation_extraction.model %} · {{ observation_extraction.model }} / {{ observation_extraction.prompt_version }}{% endif %}{% endif %}</p>
 {% if observation_extraction and observation_extraction.error %}<p class="err">Last extraction failed: {{ observation_extraction.error }}</p>{% endif %}
-{% if observation_extraction and observation_extraction.data %}<pre style="white-space:pre-wrap">{{ observation_extraction.data | tojson(indent=2) }}</pre>
+{% if observation_extraction and observation_extraction.data %}
+<div class="table-wrap">
+<table class="observation-table">
+ <thead><tr><th>Observation</th><th>Country</th><th>City</th><th>Location details</th><th>Date</th><th>Time</th><th>Duration</th><th>Witnesses</th><th>Characteristics</th><th>Reported evidence</th></tr></thead>
+ <tbody>{% for observation in observation_extraction.data %}
+ {% set location = observation.location or {} %}
+ <tr>
+  <td class="observation-name"><strong>{{observation.observation}}</strong></td>
+  <td>{{location.country or 'Unknown'}}</td>
+  <td>{{location.city or 'Unknown'}}</td>
+  <td class="location-details">{{location.details or 'Unknown'}}</td>
+  <td>{{observation.date or 'Unknown'}}</td>
+  <td>{{observation.time or 'Unknown'}}</td>
+  <td>{{observation.duration or 'Unknown'}}</td>
+  <td>{{observation.witnesses|join(', ') if observation.witnesses else 'None recorded'}}</td>
+  <td>{{observation.characteristics|join(', ') if observation.characteristics else 'None recorded'}}</td>
+  <td class="evidence"><q>{{observation.evidence}}</q></td>
+ </tr>
+ {% endfor %}</tbody>
+</table>
+</div>
 {% elif observation_extraction and observation_extraction.status == 'done' %}<p class="meta">No observations found.</p>{% endif %}
 </div>
 {% if d.content_origin == 'source_description' %}<p class="meta">No text was extracted from the PDF. Analysis uses the source description below instead.</p>{% endif %}

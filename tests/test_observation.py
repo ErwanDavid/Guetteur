@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from guetteur.cli import app
 from guetteur.config import Config
-from guetteur.db import Document, ObservationExtraction, export_to_sqlite, make_session_factory, restore_from_sqlite
+from guetteur.db import Document, ObservationExtraction, ObservationRecord, export_to_sqlite, make_session_factory, restore_from_sqlite
 from guetteur.llm.observation import extract_pending_observations
 from guetteur.web.app import create_app
 
@@ -52,16 +52,22 @@ def test_extract_multiple_status_and_backup(env, tmp_path):
         assert row.status == "done" and row.attempts == 1
         assert len(row.data) == 2 and row.data[0]["location"]["city"] == "Paris"
         assert row.prompt_version == "v1"
+        records = s.scalars(select(ObservationRecord).where(ObservationRecord.country == "France")).all()
+        assert len(records) == 2 and records[0].city == "Paris"
+        assert records[0].characteristics == ["triangular"] and records[0].evidence == "A triangle over Paris"
     assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
     client = TestClient(create_app(cfg, S))
     assert client.get("/status").json()["observation_extraction"] == {"done": 1}
     page = client.get("/doc/1")
     assert "A triangle" in page.text and "Observations" in page.text
+    assert "Paris, France" in page.text and "Reported evidence:" in page.text
+    assert 'href="/doc/1#observations">2 observations</a>' in client.get("/").text
     path = export_to_sqlite(str(S.kw["bind"].url), tmp_path / "backup.sqlite3")
     target = f"sqlite:///{tmp_path}/restored.sqlite3"
     assert restore_from_sqlite(target, path)["observation_extraction"] == 1
     with make_session_factory(target)() as s:
         assert s.scalar(select(ObservationExtraction)).data[0]["evidence"] == "A triangle over Paris"
+        assert len(s.scalars(select(ObservationRecord)).all()) == 2
 
 
 def test_invalid_response_retries_and_force_preserves_previous_data(env):
@@ -73,12 +79,16 @@ def test_invalid_response_retries_and_force_preserves_previous_data(env):
         row = s.scalar(select(ObservationExtraction))
         assert row.status == "failed" and row.attempts == 2 and row.data[0]["observation"] == "A triangle"
         assert row.error
+        assert len(s.scalars(select(ObservationRecord)).all()) == 1
     assert extract_pending_observations(cfg, S, client=Client(['{"observations": [}'])) == (0, 1)
     assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
     assert extract_pending_observations(cfg, S, client=Client(['{"observations": []}']), force=True) == (1, 0)
     with S() as s:
         row = s.scalar(select(ObservationExtraction))
         assert row.status == "done" and row.attempts == 4 and row.data == [] and row.error is None
+        assert s.scalars(select(ObservationRecord)).all() == []
+    assert "No observations found." in TestClient(create_app(cfg, S)).get("/doc/1").text
+    assert '#observations">' not in TestClient(create_app(cfg, S)).get("/").text
 
 
 def test_observation_evidence_is_not_checked_against_source(env):
@@ -98,6 +108,32 @@ def test_pending_and_invalid_document_are_visible(env):
     assert extract_pending_observations(cfg, S, client=c) == (0, 1)
     assert client.get("/status").json()["observation_extraction"] == {"failed": 1}
     assert "Last extraction failed" in client.get("/doc/1").text
+
+
+def test_observations_view_displays_records_and_paginates(env):
+    cfg, S = env
+    cfg.web.main_page_limit = 1
+    client = TestClient(create_app(cfg, S))
+    empty = client.get("/observations")
+    assert empty.status_code == 200 and "No observations found." in empty.text
+    assert '<option value="/observations" selected>Observations</option>' in empty.text
+
+    first = observation("First evidence")
+    first.update(date="2025-03-01", time="21:00", duration="5 minutes", witnesses=["Alice"])
+    first["location"]["details"] = "Near the river"
+    second = observation("Second evidence")
+    second["observation"] = "A light"
+    assert extract_pending_observations(cfg, S, client=Client([json.dumps({"observations": [first, second]})])) == (1, 0)
+    page = client.get("/observations")
+    assert page.status_code == 200 and "A light" in page.text and "Second evidence" in page.text
+    assert 'href="/doc/1#observations">Report</a>' in page.text
+    assert 'href="/observations?page=2">Next</a>' in page.text
+    page = client.get("/observations?page=2")
+    for value in ("A triangle", "France", "Paris", "Near the river", "2025-03-01", "21:00",
+                  "5 minutes", "Alice", "triangular", "First evidence"):
+        assert value in page.text
+    assert 'href="/observations?page=1">Previous</a>' in page.text
+    assert "Page 2 of 2" in client.get("/observations?page=100").text
 
 
 def test_chunking_and_full_document(env):
@@ -151,3 +187,25 @@ def test_deleting_document_removes_observations(env):
         s.delete(s.get(Document, 1))
         s.commit()
         assert s.scalar(select(ObservationExtraction)) is None
+        assert s.scalar(select(ObservationRecord)) is None
+
+
+def test_existing_observations_are_migrated_and_old_backups_restore(env, tmp_path):
+    cfg, S = env
+    assert extract_pending_observations(cfg, S, client=Client([json.dumps({"observations": [observation()]})])) == (1, 0)
+    with S.kw["bind"].begin() as conn:
+        conn.execute(text("DROP TABLE observation"))
+    source = str(S.kw["bind"].url)
+    raw_target = f"sqlite:///{tmp_path}/restored-raw.sqlite3"
+    assert restore_from_sqlite(raw_target, S.kw["bind"].url.database)["observation"] == 1
+    with make_session_factory(raw_target)() as session:
+        assert session.scalar(select(ObservationRecord)).city == "Paris"
+    backup = export_to_sqlite(source, tmp_path / "old-observations.sqlite3")
+    target = f"sqlite:///{tmp_path}/restored-observations.sqlite3"
+    assert restore_from_sqlite(target, backup)["observation"] == 1
+    with make_session_factory(target)() as session:
+        assert session.scalar(select(ObservationRecord)).city == "Paris"
+    with make_session_factory(source)() as session:
+        assert session.scalar(select(ObservationRecord)).country == "France"
+    with make_session_factory(source)() as session:
+        assert len(session.scalars(select(ObservationRecord)).all()) == 1

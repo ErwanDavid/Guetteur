@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import tempfile
 from time import perf_counter
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, delete, event, false, inspect
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, delete, event, false, inspect
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.engine import URL
 
 log = logging.getLogger("guetteur.db")
@@ -94,6 +94,49 @@ class ObservationExtraction(Base):
     model: Mapped[str | None] = mapped_column(String(100))
     prompt_version: Mapped[str | None] = mapped_column(String(20))
     error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    observations: Mapped[list["ObservationRecord"]] = relationship(cascade="all, delete-orphan")
+
+
+class ObservationRecord(Base):
+    __tablename__ = "observation"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    extraction_id: Mapped[int] = mapped_column(ForeignKey("observation_extraction.id"), index=True)
+    observation: Mapped[str] = mapped_column(Text)
+    country: Mapped[str | None] = mapped_column(Text, index=True)
+    city: Mapped[str | None] = mapped_column(Text, index=True)
+    location_details: Mapped[str | None] = mapped_column(Text)
+    date: Mapped[str | None] = mapped_column(Text)
+    time: Mapped[str | None] = mapped_column(Text)
+    duration: Mapped[str | None] = mapped_column(Text)
+    witnesses: Mapped[list] = mapped_column(JSON, default=list)
+    characteristics: Mapped[list] = mapped_column(JSON, default=list)
+    evidence: Mapped[str] = mapped_column(Text)
+
+    @classmethod
+    def from_data(cls, data: dict) -> "ObservationRecord":
+        location = data.get("location") or {}
+        return cls(observation=data["observation"], country=location.get("country"),
+                   city=location.get("city"), location_details=location.get("details"),
+                   date=data.get("date"), time=data.get("time"), duration=data.get("duration"),
+                   witnesses=data.get("witnesses", []), characteristics=data.get("characteristics", []),
+                   evidence=data["evidence"])
+
+
+class GeocodeCache(Base):
+    __tablename__ = "geocode_cache"
+    __table_args__ = (UniqueConstraint("city_key", "country_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    city_key: Mapped[str] = mapped_column(Text)
+    country_key: Mapped[str] = mapped_column(Text)
+    city: Mapped[str] = mapped_column(Text)
+    country: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    precision: Mapped[str | None] = mapped_column(String(50))
+    source: Mapped[str] = mapped_column(String(100))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -250,8 +293,20 @@ def make_session_factory(url: str):
     event.listen(engine, "before_cursor_execute", _log_slow_query_before)
     event.listen(engine, "after_cursor_execute", _log_slow_query_after)
     _migrate(engine)
+    had_observation_table = inspect(engine).has_table("observation")
     Base.metadata.create_all(engine)
+    if not had_observation_table:
+        with engine.begin() as conn:
+            _backfill_observations(conn)
     return sessionmaker(engine, expire_on_commit=False)
+
+
+def _backfill_observations(conn) -> None:
+    from sqlalchemy import select
+    with Session(bind=conn) as session:
+        for extraction in session.scalars(select(ObservationExtraction)).yield_per(500):
+            extraction.observations = [ObservationRecord.from_data(item) for item in extraction.data or []]
+        session.flush()
 
 
 def export_to_sqlite(url: str, output: str | Path | None = None, directory: str | Path = "exports") -> Path:
@@ -280,7 +335,7 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
         with source_engine.connect().execution_options(**conn_opts) as src, dest_engine.begin() as out:
             present = set(inspect(src).get_table_names())
             for table in Base.metadata.sorted_tables:
-                if table.name in {"document_description", "entity_synonym", "observation_extraction"} and table.name not in present:
+                if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation", "geocode_cache"} and table.name not in present:
                     continue
                 if table.name == "document":
                     columns = {column["name"] for column in inspect(src).get_columns(table.name)}
@@ -290,6 +345,8 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
                     result = src.execute(table.select()).mappings()
                 while batch := result.fetchmany(500):
                     out.execute(table.insert(), [dict(row) for row in batch])
+            if "observation" not in present:
+                _backfill_observations(out)
         dest_engine.dispose()
         temp_path.replace(dest)
     finally:
@@ -343,6 +400,9 @@ def restore_from_sqlite(url: str, source: str | Path, replace: bool = False) -> 
                              for k, v in row.items()} for row in batch]
                     dst.execute(tb.insert(), rows)
                     counts[tb.name] += len(rows)
+            if "observation" not in present:
+                _backfill_observations(dst)
+                counts["observation"] = dst.execute(select(func.count()).select_from(ObservationRecord)).scalar_one()
             if dst_engine.url.get_backend_name() == "postgresql":
                 for tb in tables:
                     if "id" in tb.c and tb.c.id.primary_key and tb.c.id.type.python_type is int:
@@ -376,7 +436,7 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
             present = set(inspect(source_conn).get_table_names())
             with archive_engine.begin() as archive_conn:
                 for table in tables:
-                    if table.name in {"document_description", "entity_synonym"} and table.name not in present:
+                    if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation"} and table.name not in present:
                         continue
                     if table.name == "document":
                         columns = {column["name"] for column in inspect(source_conn).get_columns(table.name)}
@@ -386,11 +446,13 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
                         result = source_conn.execute(table.select()).mappings()
                     while batch := result.fetchmany(500):
                         archive_conn.execute(table.insert(), [dict(row) for row in batch])
+                if "observation" not in present:
+                    _backfill_observations(archive_conn)
 
             archive_engine.dispose()
             temp_path.replace(archive_path)
             for table in reversed(tables):
-                if table.name == "document_description" and table.name not in present:
+                if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation"} and table.name not in present:
                     continue
                 source_conn.execute(delete(table))
     finally:

@@ -43,6 +43,58 @@ def test_global_keyword_matching():
     assert matching_keywords("ET report on disclosure", keywords) == ["ET", "disclosure"]
 
 
+def test_run_source_commits_each_item_before_fetching_next(monkeypatch, tmp_path):
+    from guetteur.collectors.base import RawItem
+
+    session_factory = make_session_factory(f"sqlite:///{tmp_path}/stream.db")
+    source = Source(id="stream", type="rss", url="https://example.test/feed")
+    cfg = Config(sources=[source], keywords=["UAP"])
+
+    class FailingCollector:
+        def iter_fetch(self):
+            yield RawItem(url="https://example.test/first", title="UAP", content_text="UAP report")
+            with session_factory() as session:
+                assert session.query(Document).count() == 1
+                assert session.get(SourceState, source.id).items_total == 1
+            raise RuntimeError("fetch interrupted")
+
+    monkeypatch.setattr("guetteur.ingest.build_collector", lambda source, cfg: FailingCollector())
+
+    assert run_source(cfg, session_factory, source) == 1
+    with session_factory() as session:
+        assert session.query(Document).one().url == "https://example.test/first"
+        state = session.get(SourceState, source.id)
+        assert state.items_total == 1
+        assert state.last_status == "error"
+        assert state.last_error == "fetch interrupted"
+
+
+def test_youtube_interrupt_keeps_previous_video(monkeypatch, tmp_path):
+    session_factory = make_session_factory(f"sqlite:///{tmp_path}/youtube.db")
+    source = Source(id="youtube", type="youtube_channel", channel_id="UC123",
+                    transcript=True, max_items=50)
+    cfg = Config(sources=[source], keywords=["UAP"])
+    monkeypatch.setattr(youtube.YoutubeCollector, "_playlist_entries", lambda self, limit: [
+        {"id": "first", "title": "UAP first"},
+        {"id": "second", "title": "UAP second"},
+    ])
+
+    def transcript(self, video_id):
+        if video_id == "second":
+            with session_factory() as session:
+                assert session.query(Document).count() == 1
+            raise KeyboardInterrupt
+        return "UAP transcript"
+
+    monkeypatch.setattr(youtube.YoutubeCollector, "_transcript", transcript)
+    with pytest.raises(KeyboardInterrupt):
+        run_source(cfg, session_factory, source)
+
+    with session_factory() as session:
+        assert session.query(Document).one().url == "https://www.youtube.com/watch?v=first"
+        assert session.get(SourceState, source.id).items_total == 1
+
+
 def test_youtube_max_items_uses_upload_playlist(monkeypatch):
     calls = {}
 
@@ -96,6 +148,58 @@ def test_youtube_transcript_uses_configured_languages(monkeypatch):
 
     assert transcript == "Bonjour monde"
     assert calls == {"video_id": "video-123", "languages": ["en-US", "fr"]}
+
+
+def test_file_fetch_interval_applies_between_downloads_and_transcripts(monkeypatch):
+    import guetteur.collectors.base as base
+
+    events = []
+    clock = [100.0]
+    monkeypatch.setattr(base, "_last_fetch_finished", None)
+    monkeypatch.setattr(base.time, "monotonic", lambda: clock[0])
+
+    def fake_sleep(seconds):
+        events.append(("sleep", seconds))
+        clock[0] += seconds
+
+    monkeypatch.setattr(base.time, "sleep", fake_sleep)
+
+    class FakeResponse:
+        headers = {}
+        text = "UAP report"
+
+        def raise_for_status(self):
+            pass
+
+    class FakeTranscriptApi:
+        def fetch(self, video_id, languages):
+            events.append(("transcript", video_id))
+            raise RuntimeError("unavailable")
+
+    monkeypatch.setitem(sys.modules, "youtube_transcript_api", SimpleNamespace(
+        YouTubeTranscriptApi=FakeTranscriptApi
+    ))
+    source = Source(id="test", type="youtube_channel", channel_id="UC123")
+    collector = youtube.YoutubeCollector(source, Config())
+    other_collector = youtube.YoutubeCollector(source, Config())
+    monkeypatch.setattr(collector.client, "get", lambda url: events.append(("download", url)) or FakeResponse())
+    monkeypatch.setattr(base.trafilatura, "extract", lambda *args, **kwargs: "UAP report")
+
+    try:
+        collector.fetch_page_text("https://example.test/one")
+        other_collector._transcript("video-1")
+        other_collector._transcript("video-2")
+    finally:
+        collector.client.close()
+        other_collector.client.close()
+
+    assert events == [
+        ("download", "https://example.test/one"),
+        ("sleep", 5.0),
+        ("transcript", "video-1"),
+        ("sleep", 5.0),
+        ("transcript", "video-2"),
+    ]
 
 
 def test_corpus_defaults_to_war_ufo_pursue_source(tmp_path):
@@ -771,7 +875,8 @@ def test_view_selector_and_two_column_layout(tmp_path):
     assert home.status_code == 200 and 'class="grid"' in home.text
     assert 'class="help-link"' in home.text and 'class="help-mark"' in home.text
     assert '<option value="/" selected>' in home.text and '<option value="/entities" >' in home.text
-    assert ents.status_code == 200 and '<option value="/entities" selected>' in ents.text and "Relations (0)" in ents.text
+    assert ents.status_code == 200 and '<option value="/entities" selected>' in ents.text
+    assert "Top 25 relations" in ents.text and "No relations yet." in ents.text
 
 
 def test_status_endpoint_checks_database_and_records_client_ip(tmp_path):

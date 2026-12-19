@@ -25,8 +25,10 @@ Extraction models: {% if model_versions.extraction %}{% for item in model_versio
  </div>{% endif %}
  <div class="article-heading"><form class="star-form" method="post" action="/doc/{{d.id}}/star?next={{ (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) | urlencode }}"><button class="star-button" type="submit" aria-pressed="{{'true' if d.starred else 'false'}}" aria-label="{{'Unstar' if d.starred else 'Star'}} article" title="{{'Unstar' if d.starred else 'Star'}} article">{{ ('&#9733;' if d.starred else '&#9734;') | safe }}</button></form><a href="/doc/{{d.id}}"><b>{{tr.get(d.id, {}).get('title') or d.title or d.url}}</b></a></div>
  <div class="meta">{{d.source_id}} · {{d.kind}} · {% if d.published_at %}published {{d.published_at.strftime('%Y-%m-%d %H:%M')}} · {% endif %}fetched {{d.fetched_at.strftime('%Y-%m-%d %H:%M')}} · <a href="{{d.url}}">original</a></div>
+ {% if observation_counts.get(d.id) %}<div class="meta"><a href="/doc/{{d.id}}#observations">{{observation_counts[d.id]}} observation{{'s' if observation_counts[d.id] != 1 else ''}}</a></div>{% endif %}
  {% if entities_by_doc.get(d.id) %}<div class="meta">Entities: {% for entity_type, name, entity_id in entities_by_doc[d.id][:10] %}<a class="tag" href="/entity/{{entity_id}}">{{entity_type|lower}}: {{name}}</a>{% endfor %}{% if entities_by_doc[d.id]|length > 10 %}<span>and {{entities_by_doc[d.id]|length - 10}} more</span>{% endif %}</div>{% endif %}
- {% if sm %}<p>{{tr.get(d.id, {}).get('summary') or sm.data.summary}}</p>
+ {% if sm %}{% set tr_summary = tr.get(d.id, {}).get('summary') %}<p>{{tr_summary or sm.data.summary}}</p>
+ {% if audio.get(d.id) %}<button type="button" class="play" data-src="/doc/{{d.id}}/audio/{{audio[d.id]}}" data-label="&#9654; {{audio[d.id]|upper}}" title="Play audio">&#9654; {{audio[d.id]|upper}}</button>{% endif %}
  {% else %}<p class="meta">not summarised yet ({{d.summary_status}})</p>{% endif %}
  <form method="post" action="/doc/{{d.id}}/delete" onsubmit="return confirm('Delete this document and its summary? This cannot be undone.');">
   <button class="danger" type="submit">Delete</button>

@@ -14,11 +14,10 @@ def _dt(entry) -> datetime | None:
 
 
 class RssCollector(Collector):
-    def fetch(self) -> list[RawItem]:
+    def iter_fetch(self):
         r = self.client.get(self.source.url)
         r.raise_for_status()
         feed = feedparser.parse(r.content)
-        items = []
         entries = feed.entries[:self.source.max_items] if self.source.max_items else feed.entries
         for e in entries:
             body = ""
@@ -35,5 +34,4 @@ class RssCollector(Collector):
             item = RawItem(url=e.link, title=e.get("title", ""), author=e.get("author"),
                            published_at=_dt(e), content_text=text)
             if self.matches_filter(item):
-                items.append(item)
-        return items
+                yield item

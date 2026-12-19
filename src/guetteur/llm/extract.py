@@ -9,14 +9,9 @@ from sqlalchemy import func, select
 from ..config import Config
 from ..db import Document, Entity, Mention, Relation, Summary
 from .client import LLMClient
+from .schema import EntityType, Predicate
 
 log = logging.getLogger("guetteur.extract")
-
-EntityType = Literal["PERSON", "ORG", "LOCATION", "DATE", "OBSERVATION", "OBJECT", "PROGRAM", "DOCUMENT", "EVENT"]
-Predicate = Literal["WITNESSED", "REPORTED", "OCCURRED_AT", "OCCURRED_ON", "WORKS_FOR", "MEMBER_OF",
-                    "TESTIFIED_BEFORE", "AUTHORED", "INVESTIGATED", "DESCRIBES", "FUNDED", "ALLEGES",
-                    "DENIES", "RELATED_TO", "IS_A"]
-
 
 class RawEntity(BaseModel):
     id: str

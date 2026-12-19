@@ -22,8 +22,9 @@ def run_source(cfg: Config, Session, source: Source) -> int:
         state = s.get(SourceState, source.id) or SourceState(id=source.id, items_total=0)
         s.add(state)
         state.last_run = utcnow()
+        s.commit()
         try:
-            items = build_collector(source, cfg).fetch()
+            items = build_collector(source, cfg).iter_fetch()
             for it in items:
                 if not it.content_text.strip():
                     continue
@@ -39,12 +40,15 @@ def run_source(cfg: Config, Session, source: Source) -> int:
                                kind=it.kind, published_at=it.published_at,
                                content_text=it.content_text, content_hash=it.content_hash,
                                tags=tags))
-                s.flush()
+                state.items_total = (state.items_total or 0) + 1
+                s.commit()
                 new += 1
             state.last_status, state.last_error = "ok", None
-            state.items_total = (state.items_total or 0) + new
         except Exception as e:  # isolate per-source failures
             log.exception("source %s failed", source.id)
+            s.rollback()
+            state = s.get(SourceState, source.id) or SourceState(id=source.id, items_total=0)
+            s.add(state)
             state.last_status, state.last_error = "error", str(e)[:1000]
         s.commit()
     log.info("source %s: %d new", source.id, new)

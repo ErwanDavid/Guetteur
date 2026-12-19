@@ -6,6 +6,7 @@ dependencies = ["httpx","feedparser","trafilatura","sqlalchemy>=2","psycopg[bina
 
 [project.optional-dependencies]
 wsgi = ["a2wsgi"]
+tts = ["piper-tts"]
 
 [project.scripts]
 guetteur = "guetteur.cli:app"
@@ -18,4 +19,4 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-guetteur = ["web/templates/*.html", "web/static/*.js", "web/static/*.css", "web/static/*.svg", "web/static/*.png"]
+guetteur = ["web/templates/*.html", "web/static/*.js", "web/static/*.css", "web/static/*.svg", "web/static/*.png", "web/static/*LICENSE.txt"]

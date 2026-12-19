@@ -20,6 +20,8 @@ button{background:#263047;color:#dde;border:1px solid #445;padding:.35rem .6rem;
 .star-button[aria-pressed="true"]{color:#ffd36b}
 .star-button:focus-visible{outline:2px solid #ffd36b;outline-offset:2px}
 .article-heading{display:flex;align-items:center;gap:.65rem;min-width:0}.article-heading h2{margin:.5rem 0}.article-heading a{min-width:0;overflow-wrap:anywhere}
+.observation-entry{border-top:1px solid #334052;padding:.45rem 0;overflow-wrap:anywhere}.observation-entry p{margin:.35rem 0}
+.table-wrap{width:100%;overflow-x:auto;margin:.7rem 0}.observation-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.88rem}.observation-table th,.observation-table td{border:1px solid #334052;padding:.55rem;vertical-align:top;text-align:left;overflow-wrap:anywhere}.observation-table th{background:#202733;color:#bcd3eb;white-space:nowrap}.observation-table tbody tr:nth-child(even){background:#151a23}.observation-table td.observation-name{width:14rem}.observation-table td.evidence{min-width:18rem}.observation-table td.location-details{min-width:10rem}.observation-table td.source-column{min-width:12rem}.observation-table td.status-column{min-width:8rem}.observation-table q{quotes:'“' '”'}
 .err{color:#f88}
 #cy{height:72vh;background:#12161f;border-radius:8px}#side{position:sticky;top:1rem}
 .legend span{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin:0 .25rem 0 .6rem}
@@ -36,13 +38,75 @@ header h1 a{display:inline-flex;align-items:center;gap:.35rem}
 @media(max-width:800px){.grid{grid-template-columns:1fr}}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.2rem;align-items:start}
 @media(max-width:900px){.cols{grid-template-columns:1fr}}details{margin-top:.4rem}
+.tts{padding:.2rem .5rem;font-size:.8rem}.tts.on{background:#512a32;border-color:#82404a}.no-tts .tts{display:none}
+.play{padding:.2rem .5rem;font-size:.8rem}.play.on{background:#512a32;border-color:#82404a}
 </style></head><body><header><h1><a href="/" style="text-decoration:none"><img class="brand-logo" src="/static/logo.png" alt="" aria-hidden="true">Guetteur</a></h1>
 <select aria-label="View" onchange="location.href=this.value">
  <option value="/" {{'selected' if section=='articles'}}>Articles</option>
+ <option value="/observations" {{'selected' if section=='observations'}}>Observations</option>
  <option value="/sources" {{'selected' if section=='sources'}}>Source status</option>
  <option value="/entities" {{'selected' if section=='entities'}}>Entities &amp; relations</option>
  <option value="/graph" {{'selected' if section=='graph'}}>Graph</option>
  <option value="/corpus" {{'selected' if section=='corpus'}}>Source summary</option>
 </select><select aria-label="Language" style="margin-left:auto" onchange="location.href='/lang/'+this.value+'?next='+encodeURIComponent(location.pathname+location.search)">
  {% set cur = request.cookies.get('lang','en') %}<option value="en" {{'selected' if cur!='fr'}}>English</option><option value="fr" {{'selected' if cur=='fr'}}>Français</option>
-</select><a class="help-link" style="margin-left:0" href="/help" aria-label="Help"><span class="help-mark" aria-hidden="true">?</span><span>Help</span></a></header>{% block body %}{% endblock %}</body></html>
+</select><a class="help-link" style="margin-left:0" href="/help" aria-label="Help"><span class="help-mark" aria-hidden="true">?</span><span>Help</span></a></header>{% block body %}{% endblock %}
+<script>
+(function(){
+ var audio=new Audio(),btn=null;
+ function reset(){if(btn){btn.classList.remove('on');btn.innerHTML=btn.dataset.label;btn=null;}}
+ audio.addEventListener('ended',reset);audio.addEventListener('error',reset);
+ document.addEventListener('click',function(e){
+  var b=e.target.closest('.play');if(!b)return;
+  var same=b===btn;audio.pause();reset();if(same)return;
+  audio.src=b.dataset.src;btn=b;b.classList.add('on');b.innerHTML='&#9209; Stop';audio.play().catch(reset);
+ });
+})();
+</script>
+<script>
+(function(){
+ document.addEventListener('submit',function(e){
+    var form=e.target;
+   if(!form.matches('.doc-star-form, .star-form'))return;
+    e.preventDefault();
+    var button=form.querySelector('button[type="submit"]');
+    if(!button||button.disabled)return;
+    button.disabled=true;
+    fetch(form.action,{method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'}})
+     .then(function(response){if(!response.ok)throw new Error('Star update failed');return response.json();})
+     .then(function(data){
+        var label=data.starred?'Unstar':'Star';
+        button.textContent=data.starred?'★':'☆';
+        button.setAttribute('aria-pressed',String(data.starred));
+        button.setAttribute('aria-label',label+' article');
+        button.title=label+' article';
+     })
+     .catch(function(){})
+     .finally(function(){button.disabled=false;});
+ });
+})();
+</script>
+<script>
+(function(){
+ if(!('speechSynthesis' in window)){document.documentElement.classList.add('no-tts');return;}
+ var current=null;
+ function reset(){document.querySelectorAll('.tts.on').forEach(function(b){b.classList.remove('on');b.textContent=b.dataset.label;});current=null;}
+ document.addEventListener('click',function(e){
+  var b=e.target.closest('.tts');if(!b)return;
+  var same=b===current;speechSynthesis.cancel();reset();if(same)return;
+  var el=b.closest('.tts-box').querySelector('.tts-text'),lang=b.dataset.lang;
+  if(!speechSynthesis.getVoices().length){alert('No speech voice available in this browser. On Linux, install speech-dispatcher and a synthesizer (e.g. espeak-ng), then restart Firefox.');return;}
+  var voices=speechSynthesis.getVoices().filter(function(v){return v.lang.replace('_','-').slice(0,2)===lang.slice(0,2);});
+  if(!voices.length){alert('No '+lang.slice(0,2).toUpperCase()+' voice installed; the default voice will be used.');}
+  var voice=voices.find(function(v){return v.lang.replace('_','-')===lang;})||voices[0];
+  var parts=el.innerText.match(/[^.!?\n]+[.!?]*\s*/g)||[];
+  b.dataset.label=b.dataset.label||b.textContent;b.classList.add('on');b.textContent='\u23f9 Stop';current=b;
+  parts.forEach(function(p,i){
+   var u=new SpeechSynthesisUtterance(p);u.lang=lang;if(voice)u.voice=voice;
+   if(i===parts.length-1)u.onend=function(){if(current===b)reset();};
+   u.onerror=function(){if(current===b)reset();};
+   speechSynthesis.speak(u);
+  });
+ });
+})();
+</script></body></html>

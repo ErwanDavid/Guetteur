@@ -24,6 +24,13 @@ def test_star_is_shared_persistent_and_filterable(tmp_path):
     assert 'aria-pressed="true"' in client.get("/doc/1").text
     assert "&#9733;" in client.get("/doc/1").text
 
+    result = client.post("/doc/1/star", headers={"X-Requested-With": "XMLHttpRequest"})
+    assert result.status_code == 200
+    assert result.json() == {"starred": False}
+    assert 'aria-pressed="false"' in client.get("/doc/1").text
+    result = client.post("/doc/1/star", headers={"X-Requested-With": "XMLHttpRequest"})
+    assert result.json() == {"starred": True}
+
     other_session = make_session_factory(url)
     other_client = TestClient(create_app(Config(), other_session))
     with other_session() as db:

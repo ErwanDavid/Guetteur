@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+from importlib.util import find_spec
 import re
 from html import escape
 from datetime import timedelta
@@ -11,23 +12,31 @@ import markdown
 from markupsafe import Markup
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, literal, or_, select, union_all, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import aliased, selectinload
 from ..config import Config
-from ..db import CorpusSummary, CorpusTranslation, Document, Entity, EntitySynonym, Mention, ObservationExtraction, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
+from ..db import CorpusSummary, CorpusTranslation, Document, Entity, EntitySynonym, GeocodeCache, Mention, ObservationExtraction, ObservationRecord, Relation, SourceState, StatusCheck, Summary, Translation, utcnow
 from ..entity_synonyms import entity_group_ids, merge_entities
-from ..library import LibraryEntry, import_entries, require_public_http_url
-from ..llm.extract import EntityType, Predicate, extract_by_id
-from ..llm.summarise import summarise_by_id
-from ..llm.translate import translate_by_id
+from ..geocoding import location_key
+from ..llm.schema import EntityType, Predicate
 from ..summary_data import normalize_key_points
-from .corpus_pdf import create_corpus_pdf, export_filename
+from ..tts import audio_path, tts_by_id
 
 log = logging.getLogger("guetteur.web")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 LANGS = {"en": "English", "fr": "Français"}
+
+
+def require_web_dependencies(feature: str, *modules: str) -> None:
+    if any(find_spec(module) is None for module in modules):
+        raise HTTPException(503, f"{feature} is unavailable in this deployment; install its optional dependencies.")
+
+
+def extract_by_id(cfg, session_factory, doc_id):
+    from ..llm.extract import extract_by_id as extract
+    return extract(cfg, session_factory, doc_id)
 
 
 def render_markdown(text: str) -> Markup:
@@ -220,6 +229,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
     @app.get("/import")
     def index_url(url: str, refresh: bool = False):
+        require_web_dependencies("Document import", "httpx", "trafilatura", "pypdf")
+        from ..library import LibraryEntry, import_entries, require_public_http_url
         try:
             url = require_public_http_url(url)
         except ValueError as e:
@@ -339,12 +350,16 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 stmt = stmt.limit(page_size).offset((page - 1) * page_size)
                 rows = s.execute(stmt).all()
             entities_by_doc: dict[int, list[tuple[str, str, int]]] = {}
+            observation_counts: dict[int, int] = {}
             tr: dict[int, dict] = {}
             if rows and lang != "en":
                 tr = {t.document_id: t.data for t in s.scalars(select(Translation).where(
                     Translation.lang == lang, Translation.document_id.in_([d.id for d, _ in rows])))}
             if rows:
                 doc_ids = [d.id for d, _ in rows]
+                observation_counts = {row.document_id: len(row.data) for row in s.scalars(
+                    select(ObservationExtraction).where(ObservationExtraction.document_id.in_(doc_ids))
+                ) if row.data}
                 original_entity = aliased(Entity)
                 entity_rows = s.execute(
                     select(Mention.document_id, Mention.surface, Entity.type, Entity.name,
@@ -388,6 +403,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
             }
             sources = s.scalars(select(Document.source_id).distinct().order_by(Document.source_id)).all()
             model_versions = model_version_counts(s)
+        audio = {d.id: al for d, sm in rows if sm and (al := lang if d.id in tr else "en") in cfg.tts.voices
+                 and audio_path(cfg, d.id, al).exists()}
         page_params = dict(request.query_params)
         page_params["hours"] = str(hours)
 
@@ -396,11 +413,58 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
         return TEMPLATES.TemplateResponse(request, "digest.html", {
             "section": "articles", "lang": lang, "tr": tr, "rows": rows, "entities_by_doc": entities_by_doc,
+            "observation_counts": observation_counts,
             "stats": stats, "model_versions": model_versions, "hours": hours, "page": page, "pages": pages,
             "total": total, "previous_url": page_url(page - 1) if page > 1 else None,
             "next_url": page_url(page + 1) if page < pages else None,
             "min_relevance": min_relevance, "min_strangeness": min_strangeness, "sort": sort, "source": source, "q": q or "", "topic": topic,
-            "starred": starred, "sources": sources})
+            "starred": starred, "sources": sources, "audio": audio})
+
+    @app.get("/observations")
+    def observations(request: Request, page: int = 1):
+        page_size = cfg.web.main_page_limit
+        with Session() as s:
+            total = s.scalar(select(func.count(ObservationRecord.id))) or 0
+            pages = max(1, (total + page_size - 1) // page_size)
+            page = min(max(1, page), pages)
+            rows = s.execute(
+                select(ObservationRecord, ObservationExtraction, Document)
+                .join(ObservationExtraction, ObservationRecord.extraction_id == ObservationExtraction.id)
+                .join(Document, ObservationExtraction.document_id == Document.id)
+                .order_by(ObservationRecord.id.desc())
+                .limit(page_size).offset((page - 1) * page_size)
+            ).all()
+        return TEMPLATES.TemplateResponse(request, "observations.html", {
+            "section": "observations", "rows": rows, "total": total, "page": page, "pages": pages,
+        })
+
+    @app.get("/api/observations/map")
+    def observation_map_data():
+        with Session() as s:
+            locations = {(entry.city_key, entry.country_key): entry for entry in s.scalars(
+                select(GeocodeCache).where(GeocodeCache.status == "matched",
+                                           GeocodeCache.latitude.is_not(None),
+                                           GeocodeCache.longitude.is_not(None)))}
+            rows = s.execute(
+                select(ObservationRecord, Document)
+                .join(ObservationExtraction, ObservationRecord.extraction_id == ObservationExtraction.id)
+                .join(Document, ObservationExtraction.document_id == Document.id)
+                .order_by(ObservationRecord.id.desc())
+            )
+            points = []
+            total = 0
+            for observation, document in rows:
+                total += 1
+                if not observation.city or not observation.country:
+                    continue
+                location = locations.get((location_key(observation.city), location_key(observation.country)))
+                if location is None:
+                    continue
+                points.append({"id": observation.id, "latitude": location.latitude, "longitude": location.longitude,
+                               "location": location.display_name, "observation": observation.observation,
+                               "date": observation.date, "document_id": document.id,
+                               "document_title": document.title or document.url})
+        return {"total": total, "mapped": len(points), "observations": points}
 
     @app.get("/sources")
     def sources(request: Request):
@@ -410,7 +474,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
             "section": "sources", "states": states})
 
     @app.get("/doc/{doc_id}")
-    def doc(request: Request, doc_id: int, extract_failed: int = 0, summary_failed: int = 0, translate_failed: int = 0):
+    def doc(request: Request, doc_id: int, extract_failed: int = 0, summary_failed: int = 0, translate_failed: int = 0,
+            tts_failed: int = 0):
         with Session() as s:
             d = s.get(Document, doc_id)
             if not d:
@@ -439,11 +504,33 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 r.subject, r.object
             observation_extraction = d.observation_extraction
         key_points = normalize_key_points((tdata or sm.data).get("key_points", [])) if sm else []
+        audio_lang = (lang if tdata else "en") if sm else None
+        if audio_lang not in cfg.tts.voices:
+            audio_lang = None
+        audio_ready = bool(audio_lang) and audio_path(cfg, doc_id, audio_lang).exists()
         return TEMPLATES.TemplateResponse(
             request, "doc.html", {"section": "articles", "lang": lang, "t": tdata, "d": d, "sm": sm, "descriptions": descriptions, "key_points": key_points, "mentions": mentions, "mention_counts": mention_counts, "rels": rels,
             "observation_extraction": observation_extraction, "extract_failed": bool(extract_failed), "summary_failed": bool(summary_failed),
-            "translate_failed": bool(translate_failed)}
+            "translate_failed": bool(translate_failed), "audio_lang": audio_lang, "audio_ready": audio_ready,
+            "tts_failed": bool(tts_failed)}
         )
+
+    @app.get("/doc/{doc_id}/audio/{lang}")
+    def doc_audio(doc_id: int, lang: str):
+        path = audio_path(cfg, doc_id, lang) if lang in cfg.tts.voices else None
+        if not path or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.post("/doc/{doc_id}/tts/{lang}")
+    def tts_doc(doc_id: int, lang: str):
+        try:
+            ok = tts_by_id(cfg, Session, doc_id, lang)
+        except KeyError:
+            raise HTTPException(404)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return RedirectResponse(f"/doc/{doc_id}" + ("" if ok else "?tts_failed=1"), status_code=303)
 
     @app.get("/corpus")
     def corpus(request: Request, source: str | None = "war-ufo-pursue-r1"):
@@ -482,6 +569,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
             documents = [documents_by_id[doc_id] for doc_id in summary.document_ids or []
                          if doc_id in documents_by_id]
 
+        require_web_dependencies("PDF export", "bs4", "weasyprint")
+        from .corpus_pdf import create_corpus_pdf, export_filename
         template = TEMPLATES.env.get_template("corpus_pdf.html")
         pdf = create_corpus_pdf(template, summary, translation, documents, lang)
         return Response(
@@ -491,56 +580,74 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
     @app.get("/entities")
     def entities(request: Request, type: str | None = None, q: str | None = None,
-                 predicate: str | None = None, page: int = 1, relation_page: int = 1):
-        page = max(1, page)
-        relation_page = max(1, relation_page)
-        page_size = 50
+                 predicate: str | None = None):
+        top_limit = 25
         with Session() as s:
             canonical_id = func.coalesce(EntitySynonym.target_id, Mention.entity_id)
-            entity_documents = union_all(
-                select(Entity.id.label("entity_id"), literal(None).label("document_id"))
-                .where(~Entity.id.in_(select(EntitySynonym.entity_id))),
-                select(canonical_id.label("entity_id"), Mention.document_id)
-                .select_from(Mention).outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id),
-            ).subquery()
-            n_docs = func.count(func.distinct(entity_documents.c.document_id))
-            stmt = (select(Entity, n_docs.label("n")).join(entity_documents, entity_documents.c.entity_id == Entity.id)
-                    .group_by(Entity.id)
-                    .order_by(n_docs.desc(), Entity.name, Entity.id)
-                    .limit(page_size + 1).offset((page - 1) * page_size))
+            doc_counts = dict(s.execute(
+                select(canonical_id, func.count(func.distinct(Mention.document_id)))
+                .select_from(Mention).outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id)
+                .group_by(canonical_id)).all())
+
+            def with_docs(found):
+                """Load full entities for the lightweight rows, as (entity, document count)."""
+                loaded = {e.id: e for e in s.scalars(select(Entity).where(Entity.id.in_([r.id for r in found])))}
+                return [(loaded[r.id], doc_counts.get(r.id, 0)) for r in found]
+
+            def with_sources(found):
+                """Append the number of distinct config sources (synonyms included) to (entity, documents) rows."""
+                ids = [e.id for e, _ in found]
+                owner = {i: i for i in ids}
+                owner.update(s.execute(select(EntitySynonym.entity_id, EntitySynonym.target_id)
+                                       .where(EntitySynonym.target_id.in_(ids))).all())
+                seen: dict[int, set[str]] = {i: set() for i in ids}
+                for entity_id, source_id in s.execute(select(Mention.entity_id, Document.source_id).distinct()
+                                                      .join(Document, Document.id == Mention.document_id)
+                                                      .where(Mention.entity_id.in_(list(owner)))):
+                    seen[owner[entity_id]].add(source_id)
+                return [(e, n, len(seen[e.id])) for e, n in found]
+
+            stmt = select(Entity.id, Entity.name, Entity.type).where(~Entity.id.in_(select(EntitySynonym.entity_id)))
             if type:
                 stmt = stmt.where(Entity.type == type)
             if q:
                 synonym_targets = (select(EntitySynonym.target_id).join(Entity, Entity.id == EntitySynonym.entity_id)
                                    .where(Entity.name.ilike(f"%{q}%")))
                 stmt = stmt.where(or_(Entity.name.ilike(f"%{q}%"), Entity.id.in_(synonym_targets)))
-            rows = s.execute(stmt).all()
-            has_next = len(rows) > page_size
-            rows = rows[:page_size]
-            rstmt = (select(Relation).options(selectinload(Relation.subject), selectinload(Relation.object))
-                     .order_by(Relation.id.desc()).limit(page_size + 1).offset((relation_page - 1) * page_size))
+            ranked = sorted(s.execute(stmt).all(), key=lambda r: (-doc_counts.get(r.id, 0), r.name, r.id))
+            top: dict[str, list] = {}
+            per_type: dict[str, list] = {t: [] for t in ([type] if type else get_args(EntityType))}
+            for r in ranked:
+                if r.type in per_type and len(per_type[r.type]) < top_limit and doc_counts.get(r.id, 0):
+                    per_type[r.type].append(r)
+            top = {t: with_sources(with_docs(items)) for t, items in per_type.items()}
+            rstmt = select(
+                Relation.subject_id, Relation.predicate, Relation.object_id,
+                func.count(func.distinct(Relation.document_id)).label("documents"),
+                func.max(Relation.id).label("latest_id"),
+            ).group_by(Relation.subject_id, Relation.predicate, Relation.object_id)
             if predicate:
                 rstmt = rstmt.where(Relation.predicate == predicate)
             if type or q:
-                ids = [e.id for e, _ in rows]
+                ids = [r.id for r in ranked]
                 ids += list(s.scalars(select(EntitySynonym.entity_id).where(EntitySynonym.target_id.in_(ids))))
                 rstmt = rstmt.where(or_(Relation.subject_id.in_(ids), Relation.object_id.in_(ids)))
-            rels = s.scalars(rstmt).all()
-            has_next_relation = len(rels) > page_size
-            rels = rels[:page_size]
-        def page_url(**params) -> str:
-            return f"/entities?{urlencode({**dict(request.query_params), **params})}"
+            relation_rows = s.execute(rstmt.order_by(
+                func.count(func.distinct(Relation.document_id)).desc(), func.max(Relation.id).desc()
+            ).limit(top_limit)).all()
+            latest_ids = [row.latest_id for row in relation_rows]
+            latest = {r.id: r for r in s.scalars(
+                select(Relation).options(selectinload(Relation.subject), selectinload(Relation.object))
+                .where(Relation.id.in_(latest_ids))
+            )}
+            rels = [(latest[row.latest_id], row.documents) for row in relation_rows]
 
         predicates = list(get_args(Predicate))
         types = list(get_args(EntityType))
         return TEMPLATES.TemplateResponse(request, "entities.html", {
-            "section": "entities", "rows": rows, "rels": rels, "types": types, "type": type,
-            "predicates": predicates, "predicate": predicate, "q": q or "", "page": page,
-            "previous_url": page_url(page=page - 1, relation_page=1) if page > 1 else None,
-            "next_url": page_url(page=page + 1, relation_page=1) if has_next else None,
-            "relation_page": relation_page,
-            "previous_relation_url": page_url(relation_page=relation_page - 1) if relation_page > 1 else None,
-            "next_relation_url": page_url(relation_page=relation_page + 1) if has_next_relation else None})
+            "section": "entities", "top": top, "rels": rels, "types": types, "type": type,
+            "predicates": predicates, "predicate": predicate, "q": q or "",
+            "search_results": ranked if type or q else None})
 
     @app.post("/entities/merge")
     async def merge_entity_selection(request: Request):
@@ -610,6 +717,7 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
     @app.post("/doc/{doc_id}/extract")
     def extract_doc(doc_id: int):
+        require_web_dependencies("Extraction", "openai")
         try:
             ok = extract_by_id(cfg, Session, doc_id)
         except KeyError:
@@ -618,6 +726,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
     @app.post("/doc/{doc_id}/summarise")
     def summarise_doc(doc_id: int):
+        require_web_dependencies("Summarisation", "openai")
+        from ..llm.summarise import summarise_by_id
         try:
             ok = summarise_by_id(cfg, Session, doc_id)
         except KeyError:
@@ -626,6 +736,8 @@ def create_app(cfg: Config, Session) -> FastAPI:
 
     @app.post("/doc/{doc_id}/translate")
     def translate_doc(doc_id: int):
+        require_web_dependencies("Translation", "openai")
+        from ..llm.translate import translate_by_id
         try:
             ok = translate_by_id(cfg, Session, doc_id)
         except KeyError:
@@ -633,12 +745,15 @@ def create_app(cfg: Config, Session) -> FastAPI:
         return RedirectResponse(f"/doc/{doc_id}" + ("" if ok else "?translate_failed=1"), status_code=303)
 
     @app.post("/doc/{doc_id}/star")
-    def star_doc(doc_id: int, next: str | None = None):
+    def star_doc(doc_id: int, request: Request, next: str | None = None):
         with Session() as s:
             result = s.execute(update(Document).where(Document.id == doc_id).values(starred=~Document.starred))
             if result.rowcount == 0:
                 raise HTTPException(404)
             s.commit()
+            starred = s.scalar(select(Document.starred).where(Document.id == doc_id))
+        if request.headers.get("x-requested-with") == "XMLHttpRequest":
+            return JSONResponse({"starred": starred})
         if not next or not next.startswith("/") or next.startswith("//") or "\\" in next:
             next = f"/doc/{doc_id}"
         return RedirectResponse(next, status_code=303)

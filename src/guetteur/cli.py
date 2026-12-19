@@ -17,6 +17,7 @@ from .llm.corpus import corpus_summarise, translate_corpus_summaries
 from .llm.summarise import summarise_pending
 from .llm.translate import translate_pending
 from .logging_config import configure_logging
+from .tts import tts_pending
 from .web.static_export import export_website
 
 app = typer.Typer(help="Guetteur - UAP/UFO intelligence monitor")
@@ -166,6 +167,24 @@ def fetch(ctx: typer.Context, source: str = typer.Argument(None), config: str = 
             typer.echo(f"{src.id}: {run_source(cfg, S, src)} new")
 
 
+@app.command("geocode-observations")
+def geocode_observations_command(
+    cities: Path = typer.Option(..., "--cities", exists=True, dir_okay=False, readable=True, help="Uncompressed GeoNames cities file."),
+    countries: Path = typer.Option(..., "--countries", exists=True, dir_okay=False, readable=True, help="GeoNames countryInfo.txt."),
+    limit: int = typer.Option(0, "--limit", min=0, help="Maximum locations to process (0 = all)."),
+    retry: bool = typer.Option(False, "--retry", help="Retry unmatched and ambiguous locations."),
+    config: str = Cfg,
+):
+    """Resolve observation cities offline and cache approximate coordinates."""
+    from .geocoding import geocode_observations
+    try:
+        result = geocode_observations(make_session_factory(_cfg(config).storage.url), cities, countries, limit, retry)
+    except (OSError, ValueError) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{result['matched']} matched, {result['ambiguous']} ambiguous, {result['not_found']} not found")
+
+
 @app.command("import-docs")
 def import_docs(
     ctx: typer.Context,
@@ -231,6 +250,25 @@ def translate(
     cfg = _cfg(config)
     n = translate_pending(cfg, make_session_factory(cfg.storage.url), lang, limit or None, force=force)
     typer.echo(f"{n} translated")
+
+
+@app.command()
+def tts(
+    ctx: typer.Context,
+    lang: str = typer.Option(None, "--lang", help="Language code; default: tts.languages from config.yaml."),
+    limit: int = typer.Option(0, help="Maximum audio files to generate (0 = all)."),
+    force: bool = typer.Option(False, help="Regenerate audio that already exists"),
+    config: str = Cfg,
+):
+    """Generate speech audio (Piper) for summaries and translations."""
+    _setup(ctx.obj["debug"])
+    cfg = _cfg(config)
+    try:
+        n = tts_pending(cfg, make_session_factory(cfg.storage.url), lang, limit or None, force=force)
+    except (RuntimeError, ValueError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{n} audio files generated")
 
 
 @app.command("corpus-summarise")

@@ -2,7 +2,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 import feedparser
-from .base import Collector, RawItem
+from .base import Collector, RawItem, file_fetch_interval
 
 log = logging.getLogger("guetteur.collectors.youtube")
 
@@ -11,7 +11,7 @@ class YoutubeCollector(Collector):
     FEED = "https://www.youtube.com/feeds/videos.xml?channel_id={}"
     FEED_LIMIT = 15
 
-    def fetch(self) -> list[RawItem]:
+    def iter_fetch(self):
         if self.source.max_items and self.source.max_items > self.FEED_LIMIT:
             entries = self._playlist_entries(self.source.max_items)
         else:
@@ -20,7 +20,6 @@ class YoutubeCollector(Collector):
             entries = feedparser.parse(r.content).entries
             if self.source.max_items:
                 entries = entries[:self.source.max_items]
-        items = []
         for e in entries:
             video_id = e.get("yt_videoid") or e.get("id")
             desc = e.get("summary") or e.get("description", "")
@@ -34,8 +33,7 @@ class YoutubeCollector(Collector):
             item = RawItem(url=url, title=e.get("title", ""), author=e.get("author") or e.get("uploader"),
                            published_at=published, content_text=text, kind="video")
             if self.matches_filter(item):
-                items.append(item)
-        return items
+                yield item
 
     def _playlist_entries(self, limit: int) -> list[dict]:
         import yt_dlp
@@ -62,7 +60,8 @@ class YoutubeCollector(Collector):
             return ""
         try:
             from youtube_transcript_api import YouTubeTranscriptApi
-            segs = YouTubeTranscriptApi().fetch(video_id, languages=self.source.transcript_languages)
+            with file_fetch_interval():
+                segs = YouTubeTranscriptApi().fetch(video_id, languages=self.source.transcript_languages)
             return " ".join(s.text for s in segs)
         except Exception:
             log.warning("failed to fetch transcript for video %s", video_id, exc_info=True)

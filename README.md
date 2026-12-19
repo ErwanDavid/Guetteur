@@ -60,6 +60,47 @@ Commands write timestamped logs to `log/guetteur.log` relative to the current
 working directory and also print logs to the console. The log file rotates at
 5 MiB, retaining up to five previous files.
 
+### Minimal PythonAnywhere web installation
+
+The separate [web-only package](deploy/web/pyproject.toml) installs the WSGI
+application and browsing dependencies without the full collector, AI, PDF, or
+speech packages. It does not replace the main project manifest. On PythonAnywhere,
+create a fresh environment with an available Python 3.11 or newer and install
+from the repository root:
+
+```bash
+python3.11 -m venv ~/guetteur-web-venv
+source ~/guetteur-web-venv/bin/activate
+python -m pip install --no-cache-dir ./deploy/web
+du -sh ~/guetteur-web-venv
+```
+
+For PostgreSQL, install `./deploy/web[postgres]` instead. Set the web app's
+virtualenv path to `~/guetteur-web-venv` and configure its WSGI file, replacing
+the example paths with your own:
+
+```python
+import os
+os.environ["GUETTEUR_CONFIG"] = "/home/youruser/Guetteur/config.yaml"
+os.environ["GUETTEUR_DB_URL"] = "sqlite:////home/youruser/Guetteur/guetteur_live.sqlite3"
+from guetteur.wsgi import application
+```
+
+Reload the PythonAnywhere web app after installation or upgrades. Reinstall
+`./deploy/web` after changing the source. Keep the existing environment until
+the replacement is working. The configuration, database, and any audio files
+must be deployed separately; browsing and the observation map use existing
+data. Map tiles require network access. SQLite should be updated via a consistent
+database backup, not by copying a live database without its WAL.
+
+Document import, AI extraction/summarisation/translation, PDF export, and
+Piper audio generation require additional dependencies and are not available
+in this profile. The corresponding web actions may remain visible and report
+that the feature is unavailable. Existing audio files and browser speech can
+still be used. This package has no `guetteur` CLI; run ingestion, geocoding,
+and other processing in a full installation. Use a separate virtualenv for
+the full package, since both distributions contain the same Python modules.
+
 ## Image warehouse (first stage)
 
 The separate [image source catalog](image_sources.json) lists search and archive
@@ -148,6 +189,11 @@ Fetch only one source by its configured ID:
 ```bash
 guetteur fetch aaro
 ```
+
+Source scans wait at least five seconds between page, PDF, and YouTube transcript
+requests, including across sources. The same interval applies to daemon scans.
+Matching documents are saved as each one is fetched, so completed work remains
+available if a scan is interrupted.
 
 ### Import curated documents (PDF or web pages)
 
@@ -261,7 +307,22 @@ text is sent to that provider.
 The `observation_extraction` table stores a JSON array per document, along with
 status, attempts, model, prompt version, time and the last error. Each observation
 contains a description, location, date, time, duration, witnesses,
-characteristics and a purported supporting quotation. The prompt requests an exact
+characteristics and a purported supporting quotation. The `observation` table also
+stores each observation separately, with searchable `country`, `city`,
+`location_details`, `date`, `time`, `duration`, `observation`, and `evidence`
+columns. `extraction_id` links it to `observation_extraction`, which identifies
+the document. Existing observations are copied to this table when the database
+is opened, without another LLM call. Witnesses and characteristics remain JSON
+arrays. For example:
+
+```sql
+SELECT e.document_id, o.city, o.observation
+FROM observation AS o
+JOIN observation_extraction AS e ON e.id = o.extraction_id
+WHERE o.country = 'France';
+```
+
+The prompt requests an exact
 quotation, but the extractor does not verify it against the source text. Unknown
 fields are null or empty arrays; the observations remain unverified claims. An empty array with
 status `done` means the model found none. The document page displays the result;
@@ -271,6 +332,42 @@ completed documents and retries exhausted failures; a failed retry retains any
 previously saved observations. Check model output before relying on it.
 This task does not run in the daemon, change entity extraction, or modify the
 original documents.
+
+### Geocode observation cities
+
+This optional manual step resolves city and country names against local
+[GeoNames data](https://www.geonames.org/export/), without sending observations
+to a geocoding service. Download `cities1000.zip` and `countryInfo.txt` from
+https://download.geonames.org/export/dump/ and extract the ZIP, then run:
+
+```bash
+guetteur geocode-observations --cities /path/to/cities1000.txt --countries /path/to/countryInfo.txt
+```
+
+Use `--limit 100` to process at most 100 unique locations. Results are stored in
+the database's `geocode_cache` table and reused on later runs, including after
+observation re-extraction. `--retry` rechecks ambiguous and not-found entries
+against the supplied files; already matched entries remain unchanged. Backups
+include the cache. This command does not run automatically.
+
+Only observations with both a city and country are considered. Matching ignores
+case and surrounding whitespace; the country must match a name, ISO2 or ISO3
+code from `countryInfo.txt`. City names and alternate names are matched within
+that country. Multiple matches are marked `ambiguous`, and missing matches are
+marked `not_found`; neither receives coordinates. A single match is only an
+approximate populated-place center, not a verified observation location. The
+cities dataset excludes smaller places, and even a single match may be wrong;
+check the original sources before drawing conclusions. GeoNames data is licensed
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and requires
+attribution to GeoNames.
+
+The Observations view shows matched observations on a world map above the table.
+Markers at the same city center are grouped, and nearby locations are clustered;
+select a marker to open its observations and source documents. The map uses all
+observations, not just the current table page, and excludes locations without a
+matched cache entry. The count compares mapped observations with the total number
+of observations. Tiles are loaded from OpenStreetMap and require network access;
+the tile provider receives the browser's tile requests and IP address.
 
 ### Run only the web interface
 

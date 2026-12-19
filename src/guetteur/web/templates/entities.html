@@ -2,31 +2,16 @@
 <form><select name="type"><option value="">all types</option>{% for t in types %}<option {{'selected' if t==type}}>{{t}}</option>{% endfor %}</select>
 <select name="predicate"><option value="">all relations</option>{% for p in predicates %}<option {{'selected' if p==predicate}}>{{p}}</option>{% endfor %}</select>
 <input name="q" placeholder="name" value="{{q}}"><button>Filter</button></form>
-<div class="cols">
-<section><h3>Entities ({{rows|length}})</h3>
-<form id="merge-form" action="/entities/merge" method="post"><label for="merge-target">Merge into</label><select id="merge-target" name="target_id" required><option value="">Select entities first</option></select><button id="merge-button" disabled>Merge selected</button><span id="merge-error" class="err" role="status"></span></form>
-{% for e, n in rows %}<div class="card"><input type="checkbox" name="entity_ids" value="{{e.id}}" form="merge-form" aria-label="Select {{e.name}}" data-name="{{e.name}}" data-type="{{e.type}}"> <span class="score s-lo" title="documents">{{n}}</span><a href="/entity/{{e.id}}"><b>{{e.name}}</b></a> <span class="tag">{{e.type}}</span>
-{% if e.aliases %}<span class="meta">aka {{e.aliases|join(', ')}}</span>{% endif %}</div>{% else %}<p class="meta">No entities yet.</p>{% endfor %}
-{% if previous_url or next_url %}<nav aria-label="Entity pages">{% if previous_url %}<a href="{{previous_url}}">Previous</a>{% endif %} <span class="meta">Page {{page}}</span> {% if next_url %}<a href="{{next_url}}">Next</a>{% endif %}</nav>{% endif %}</section>
-<section><h3>Relations ({{rels|length}})</h3>
-{% for r in rels %}<div class="card"><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
-<div class="meta">[{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></div></div>{% else %}<p class="meta">No relations yet.</p>{% endfor %}
-{% if previous_relation_url or next_relation_url %}<nav aria-label="Relation pages">{% if previous_relation_url %}<a href="{{previous_relation_url}}">Previous</a>{% endif %} <span class="meta">Page {{relation_page}}</span> {% if next_relation_url %}<a href="{{next_relation_url}}">Next</a>{% endif %}</nav>{% endif %}</section>
-</div>
-<script>
-const mergeForm = document.getElementById('merge-form');
-const target = document.getElementById('merge-target');
-const mergeButton = document.getElementById('merge-button');
-document.querySelectorAll('input[name="entity_ids"]').forEach(box => box.addEventListener('change', () => {
-	const selected = [...document.querySelectorAll('input[name="entity_ids"]:checked')];
-	const previous = target.value;
-	target.replaceChildren(new Option('Choose target', ''));
-	selected.forEach(item => target.add(new Option(`${item.dataset.name} (${item.dataset.type})`, item.value)));
-	if (selected.some(item => item.value === previous)) target.value = previous;
-	const sameType = new Set(selected.map(item => item.dataset.type)).size === 1;
-	mergeButton.disabled = selected.length < 2 || !sameType;
-	document.getElementById('merge-error').textContent = selected.length > 1 && !sameType ? 'Select entities of the same type.' : '';
-	target.setCustomValidity(sameType ? '' : 'Select entities of the same type.');
-}));
-</script>
+{% if search_results is not none %}<section><h3>Entity results</h3>
+{% if search_results %}<form action="/entities/merge" method="post">
+<table><thead><tr><th>Include</th><th>Primary name</th><th>Entity</th><th>Type</th></tr></thead><tbody>
+{% for e in search_results %}<tr><td><input type="checkbox" name="entity_ids" value="{{e.id}}" aria-label="Include {{e.name}}" onchange="if (!this.checked) this.closest('tr').querySelector('[name=target_id]').checked = false"></td><td><input type="radio" name="target_id" value="{{e.id}}" aria-label="Use {{e.name}} as primary name" onchange="this.closest('tr').querySelector('[name=entity_ids]').checked = true" required></td><td><a href="/entity/{{e.id}}">{{e.name}}</a></td><td>{{e.type}}</td></tr>{% endfor %}
+</tbody></table><button type="submit">Add selected as synonyms</button></form>
+{% else %}<p class="meta">No entities found.</p>{% endif %}</section>{% endif %}
+{% if top %}<details open><summary>Top 25 by type <span class="meta">(documents · distinct sources)</span></summary>
+<div class="grid">{% for t, items in top.items() if items %}<div class="card"><h4 style="margin:.1rem 0 .4rem">{{t}}</h4>
+<ol style="margin:0;padding-left:1.4rem">{% for e, n, ns in items %}<li><a href="/entity/{{e.id}}">{{e.name}}</a> <span class="meta">{{n}} doc{{'s' if n!=1}} · {{ns}} source{{'s' if ns!=1}}</span></li>{% endfor %}</ol></div>{% endfor %}</div></details>{% endif %}
+<section><h3>Top 25 relations <span class="meta">(distinct documents)</span></h3>
+{% for r, count in rels %}<div class="card"><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
+<div class="meta">{{count}} document{{'s' if count!=1}} · [{{r.asserted_as}}, {{'%.1f'|format(r.confidence)}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></div></div>{% else %}<p class="meta">No relations yet.</p>{% endfor %}</section>
 {% endblock %}

@@ -9,3 +9,9 @@ exports/
 *.bin
 *.sqlite3
 image_data/
+poesy.txt
+audio/
+voices/
+toPyA-17.tar.gz
+guetteur_live.sqlite3-shm
+guetteur_live.sqlite3-wal

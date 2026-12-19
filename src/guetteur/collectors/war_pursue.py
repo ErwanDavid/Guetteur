@@ -14,7 +14,7 @@ log = logging.getLogger("guetteur.collectors.war_pursue")
 class WarPursueCollector(Collector):
     """Read PURSUE records from the Department of War's public CSV table."""
 
-    def fetch(self) -> list[RawItem]:
+    def iter_fetch(self):
         response = self.client.get(self.source.url)
         response.raise_for_status()
         rows = list(csv.DictReader(io.StringIO(response.text)))
@@ -34,7 +34,7 @@ class WarPursueCollector(Collector):
         else:
             selected_date = release_dates[-1] if release_dates else None
 
-        items = []
+        count = 0
         seen = set()
         for row in rows:
             published_at = self._release_date(row.get("Release Date", ""))
@@ -62,10 +62,10 @@ class WarPursueCollector(Collector):
                 kind="pdf",
             )
             if content and self.matches_filter(item):
-                items.append(item)
-            if len(items) >= (self.source.max_items or 40):
+                count += 1
+                yield item
+            if count >= (self.source.max_items or 40):
                 break
-        return items
 
     @staticmethod
     def _release_date(value: str) -> datetime | None:

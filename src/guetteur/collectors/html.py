@@ -11,12 +11,12 @@ log = logging.getLogger("guetteur.collectors.html")
 class HtmlListCollector(Collector):
     """Index page -> links (optionally filtered by regex) -> extract each page or PDF."""
 
-    def fetch(self) -> list[RawItem]:
+    def iter_fetch(self):
         r = self.client.get(self.source.url)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
         pat = re.compile(self.source.link_pattern) if self.source.link_pattern else None
-        seen, items = set(), []
+        seen, count = set(), 0
         for a in soup.find_all("a", href=True):
             url = urljoin(self.source.url, a["href"]).split("#")[0]
             if url in seen or url == self.source.url or not url.startswith("http"):
@@ -32,7 +32,7 @@ class HtmlListCollector(Collector):
             item = RawItem(url=url, title=a.get_text(" ", strip=True) or url, content_text=text,
                            kind="pdf" if url.lower().endswith(".pdf") else "article")
             if text and self.matches_filter(item):
-                items.append(item)
-            if len(items) >= (self.source.max_items or 40):
+                count += 1
+                yield item
+            if count >= (self.source.max_items or 40):
                 break
-        return items

@@ -24,3 +24,5 @@ Requires-Dist: markdown
 Requires-Dist: beautifulsoup4
 Provides-Extra: wsgi
 Requires-Dist: a2wsgi; extra == "wsgi"
+Provides-Extra: tts
+Requires-Dist: piper-tts; extra == "tts"

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 
 from ..config import Config
-from ..db import Document, ObservationExtraction, utcnow
+from ..db import Document, ObservationExtraction, ObservationRecord, utcnow
 from .client import LLMClient
 from .extract import chunk
 
@@ -80,6 +80,7 @@ def extract_pending_observations(cfg: Config, Session, limit: int | None = None,
             try:
                 observations = extract_observations(llm, doc)
                 row.data = observations
+                row.observations = [ObservationRecord.from_data(item) for item in observations]
                 row.status = "done"
                 row.model = llm.profile.model
                 row.prompt_version = llm.task.version()

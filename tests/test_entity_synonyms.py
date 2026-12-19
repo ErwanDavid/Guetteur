@@ -49,13 +49,17 @@ def test_merge_workflow_aggregates_and_unlinks(tmp_path):
         ])
         session.commit()
     client = TestClient(create_app(Config(), Session))
+    listing = client.get("/entities?type=PERSON&q=Nathan").text
+    assert 'name="entity_ids" value="1"' in listing
+    assert 'name="entity_ids" value="2"' in listing
+    assert 'name="target_id" value="1"' in listing
     invalid = client.post("/entities/merge", data={"entity_ids": ["1", "3"], "target_id": "1"})
     assert invalid.status_code == 400
     response = client.post("/entities/merge", data={"entity_ids": ["1", "2"], "target_id": "1"}, follow_redirects=False)
     assert response.status_code == 303 and response.headers["location"] == "/entity/1"
     assert client.get("/entity/2", follow_redirects=False).headers["location"] == "/entity/1"
     listing = client.get("/entities?q=General").text
-    assert 'href="/entity/1"' in listing and 'title="documents">2</span>' in listing
+    assert 'href="/entity/1"' in listing and "2 docs" in listing
     detail = client.get("/entity/1").text
     assert "First" in detail and "Second" in detail and "General Nathan Twining" in detail
     document = client.get("/doc/2").text
@@ -74,7 +78,7 @@ def test_merge_workflow_aggregates_and_unlinks(tmp_path):
     assert "Second" not in client.get("/entity/1").text
 
 
-def test_entity_and_relation_pagination(tmp_path):
+def test_entity_and_relation_overviews(tmp_path):
     Session = make_session_factory(f"sqlite:///{tmp_path}/pages.db")
     with Session() as session:
         session.add_all(Entity(id=index, type="PERSON", key=f"person-{index}", name=f"Person {index:03d}")
@@ -86,20 +90,16 @@ def test_entity_and_relation_pagination(tmp_path):
         session.add_all(Relation(document_id=1, subject_id=1, object_id=2,
                                  predicate="WITNESSED", evidence=f"evidence {index}")
                         for index in range(55))
+        session.add_all(Relation(document_id=1, subject_id=1, object_id=index,
+                     predicate="WITNESSED", evidence=f"distinct evidence {index}")
+                for index in range(3, 33))
         session.commit()
     client = TestClient(create_app(Config(), Session))
     first = client.get("/entities?type=PERSON&predicate=WITNESSED")
     assert first.status_code == 200
-    assert first.text.count('name="entity_ids" value=') == 50
-    assert 'title="documents">1</span>' in first.text
-    assert "Relations (50)" in first.text
-    assert "type=PERSON&amp;predicate=WITNESSED&amp;page=2&amp;relation_page=1" in first.text
-    assert "type=PERSON&amp;predicate=WITNESSED&amp;relation_page=2" in first.text
-    second = client.get("/entities?type=PERSON&predicate=WITNESSED&page=2")
-    assert second.text.count('name="entity_ids" value=') == 50
-    assert 'aria-label="Select Person 051"' in second.text
-    assert 'aria-label="Select Person 001"' not in second.text
-    last = client.get("/entities?type=PERSON&page=3")
-    assert last.text.count('name="entity_ids" value=') == 2
-    relations = client.get("/entities?type=PERSON&predicate=WITNESSED&relation_page=2")
-    assert "Relations (5)" in relations.text
+    assert "Top 25 by type" in first.text
+    assert "Top 25 relations" in first.text
+    assert first.text.count('name="entity_ids" value=') == 102
+    assert "1 document ·" in first.text
+    assert first.text.count('<div class="card"><a href="/entity/') == 25
+    assert "Relation pages" not in first.text

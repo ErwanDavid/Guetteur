@@ -1,0 +1,11 @@
+.observation-map-heading{display:flex;align-items:baseline;gap:1rem;flex-wrap:wrap}
+.observation-map-heading h3{margin:.5rem 0}
+#observation-map{height:clamp(340px,55vh,620px);width:100%;background:#c9d6da;border:1px solid #334052;box-sizing:border-box;z-index:0}
+#observation-map-message{margin:.4rem 0 .8rem}
+.observation-location,.observation-cluster{display:grid;place-items:center;border:2px solid #fff;border-radius:50%;box-sizing:border-box;background:#c14e45;color:#fff;font-weight:700;box-shadow:0 1px 5px #0008}
+.observation-location{width:24px!important;height:24px!important;font-size:11px}
+.observation-cluster{width:36px!important;height:36px!important;background:#267d78;font-size:12px}
+.observation-map-popup{max-height:230px;overflow:auto;min-width:190px;max-width:260px;color:#19232c}
+.observation-map-popup h4{margin:0 0 .4rem}.observation-map-popup ul{padding-left:1.1rem;margin:.3rem 0}.observation-map-popup li{margin:.45rem 0;overflow-wrap:anywhere}.observation-map-popup a{color:#145c93}.observation-map-popup small{display:block;color:#52636d}
+.observation-table{min-width:1500px}
+@media(max-width:600px){header{flex-wrap:wrap;gap:.5rem}header h1{width:100%}header select{min-width:0}header .help-link{padding:.2rem .4rem}header .help-link>span:last-child{display:none}}

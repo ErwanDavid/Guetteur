@@ -89,6 +89,18 @@ class Web(BaseModel):
     main_page_limit: int = Field(default=20, gt=0)
 
 
+class TTS(BaseModel):
+    enabled: bool = False  # schedule audio generation in the daemon
+    languages: list[str] = Field(default_factory=lambda: ["fr"])
+    voices: dict[str, str] = Field(
+        default_factory=lambda: {"en": "en_US-lessac-medium", "fr": "fr_FR-siwis-medium"})  # Piper voice names
+    voice_dir: str = "voices"  # relative paths are anchored to the config directory
+    audio_dir: str = "audio"
+    min_relevance: int = 0  # skip documents whose summary relevance is lower
+    batch_size: int = Field(default=5, gt=0)  # documents per scheduled run
+    interval_minutes: int = Field(default=10, gt=0)
+
+
 class DocumentCollection(BaseModel):
     type: Literal["majestic_documents"]
     pages: list[str] = Field(min_length=1)
@@ -108,6 +120,7 @@ class Config(BaseModel):
     TIME_WAIT_SEC: float = Field(default=0, ge=0)
     defaults: Defaults = Defaults()
     web: Web = Web()
+    tts: TTS = TTS()
     sources: list[Source] = Field(default_factory=list)
     library: list[str] = Field(default_factory=lambda: ["documents.yaml"])  # curated-document files or folders
     document_collections: list[DocumentCollection] = Field(default_factory=list)
