@@ -55,9 +55,11 @@ Please set a HF_TOKEN to enable higher rate limits and faster downloads.
 
 ## How It Works
 
-1. **First Run**: Downloads model from HF Hub (~1 GB) → cached locally
-2. **Subsequent Runs**: Uses cached model only → **NO external requests**
-3. **No Internet Needed**: After first download, works completely offline
+1. **One-time setup**: Download the model into the cache used by the Guetteur process.
+2. **Every RAG request**: Uses cached model files only → **NO external requests**.
+3. **No Internet Needed**: After the model is cached, RAG works completely offline.
+
+RAG itself does not download the model, even on its first run.
 
 ---
 
@@ -122,17 +124,21 @@ storage:
 ## Troubleshooting
 
 ### "Model not found in local cache"
-This means the model wasn't downloaded yet.
+The model may not have been downloaded, or Guetteur may be using a different
+user account or cache location.
 
-**Solution**: First run with `local_files_only=False` temporarily:
+**Solution**: On a machine with internet access, run this once using the same
+Python environment, user account, and cache settings as Guetteur:
 
 ```bash
-# One-time download (allow HF Hub)
-export HF_HUB_ALLOW_OFFLINE_MODE=1
-guetteur rag-build  # Download and cache model
-
-# Now you can use local-only mode forever
+python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('intfloat/multilingual-e5-large', trust_remote_code=False)"
 ```
+
+The download requires several gigabytes of free disk space. If the server is
+offline, populate a Hub cache on a connected machine and copy it to the server,
+preserving any symlinks and their targets. Check `HF_HOME` and `HF_HUB_CACHE` if
+the server uses a non-default cache. The download does not change the RAG
+loader's local-only behavior.
 
 ---
 

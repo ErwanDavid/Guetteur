@@ -15,6 +15,7 @@ src/guetteur/keywords.py
 src/guetteur/library.py
 src/guetteur/logging_config.py
 src/guetteur/rag.py
+src/guetteur/rag_qa.py
 src/guetteur/summary_data.py
 src/guetteur/tts.py
 src/guetteur/wsgi.py
@@ -65,6 +66,7 @@ src/guetteur/web/templates/entity.html
 src/guetteur/web/templates/graph.html
 src/guetteur/web/templates/help.html
 src/guetteur/web/templates/observations.html
+src/guetteur/web/templates/qa.html
 src/guetteur/web/templates/sources.html
 src/importers/gp_json.py
 tests/test_collections.py
@@ -75,5 +77,6 @@ tests/test_llm_wait.py
 tests/test_observation.py
 tests/test_pipeline.py
 tests/test_rag.py
+tests/test_rag_qa.py
 tests/test_starred.py
 tests/test_web_minimal.py

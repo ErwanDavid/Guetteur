@@ -48,6 +48,7 @@ header h1 a{display:inline-flex;align-items:center;gap:.35rem}
  <option value="/entities" {{'selected' if section=='entities'}}>Entities &amp; relations</option>
  <option value="/graph" {{'selected' if section=='graph'}}>Graph</option>
  <option value="/corpus" {{'selected' if section=='corpus'}}>Source summary</option>
+ <option value="/qa" {{'selected' if section=='qa'}}>Q&amp;A the data</option>
 </select><select aria-label="Language" style="margin-left:auto" onchange="location.href='/lang/'+this.value+'?next='+encodeURIComponent(location.pathname+location.search)">
  {% set cur = request.cookies.get('lang','en') %}<option value="en" {{'selected' if cur!='fr'}}>English</option><option value="fr" {{'selected' if cur=='fr'}}>Français</option>
 </select><a class="help-link" style="margin-left:0" href="/help" aria-label="Help"><span class="help-mark" aria-hidden="true">?</span><span>Help</span></a></header>{% block body %}{% endblock %}

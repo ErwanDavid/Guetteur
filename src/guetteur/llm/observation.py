@@ -59,6 +59,41 @@ def extract_observations(llm: LLMClient, doc: Document) -> list[dict]:
     return results
 
 
+def _extract_one(session, llm: LLMClient, doc: Document) -> bool:
+    row = session.scalar(select(ObservationExtraction).where(ObservationExtraction.document_id == doc.id))
+    if row is None:
+        row = ObservationExtraction(document_id=doc.id, status="pending", attempts=0, data=[])
+        session.add(row)
+    try:
+        observations = extract_observations(llm, doc)
+        row.data = observations
+        row.observations = [ObservationRecord.from_data(item) for item in observations]
+        row.status = "done"
+        row.model = llm.profile.model
+        row.prompt_version = llm.task.version()
+        row.error = None
+        succeeded = True
+    except Exception as exc:
+        log.exception("observation extraction failed for doc %s", doc.id)
+        row.status = "failed"
+        row.error = str(exc)
+        succeeded = False
+    row.attempts += 1
+    row.updated_at = utcnow()
+    session.commit()
+    return succeeded
+
+
+def extract_observations_by_id(cfg: Config, Session, doc_id: int, client=None) -> bool:
+    """Extract one document on demand, ignoring its status and attempt limit."""
+    llm = LLMClient(cfg, "extract_observation", client)
+    with Session() as session:
+        doc = session.get(Document, doc_id)
+        if doc is None:
+            raise KeyError(doc_id)
+        return _extract_one(session, llm, doc)
+
+
 def extract_pending_observations(cfg: Config, Session, limit: int | None = None,
                                  client=None, force: bool = False) -> tuple[int, int]:
     llm = LLMClient(cfg, "extract_observation", client)
@@ -73,25 +108,8 @@ def extract_pending_observations(cfg: Config, Session, limit: int | None = None,
                                     (ObservationExtraction.status.in_(["pending", "failed"]) &
                                      (ObservationExtraction.attempts < 3))))
         for doc in session.scalars(query).all():
-            row = session.scalar(select(ObservationExtraction).where(ObservationExtraction.document_id == doc.id))
-            if row is None:
-                row = ObservationExtraction(document_id=doc.id, status="pending", attempts=0, data=[])
-                session.add(row)
-            try:
-                observations = extract_observations(llm, doc)
-                row.data = observations
-                row.observations = [ObservationRecord.from_data(item) for item in observations]
-                row.status = "done"
-                row.model = llm.profile.model
-                row.prompt_version = llm.task.version()
-                row.error = None
+            if _extract_one(session, llm, doc):
                 succeeded += 1
-            except Exception as exc:
-                log.exception("observation extraction failed for doc %s", doc.id)
-                row.status = "failed"
-                row.error = str(exc)
+            else:
                 failed += 1
-            row.attempts += 1
-            row.updated_at = utcnow()
-            session.commit()
     return succeeded, failed

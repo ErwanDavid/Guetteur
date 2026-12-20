@@ -304,6 +304,10 @@ them from `tasks.extract`, then from the default LLM. `TIME_WAIT_SEC` applies
 between calls. Set an appropriate endpoint and model before running it: document
 text is sent to that provider.
 
+On an article page, use **Extract observations** or **Re-extract observations**
+to run this task for that article, including after the automatic retry limit.
+Previous observations are retained if extraction fails.
+
 The `observation_extraction` table stores a JSON array per document, along with
 status, attempts, model, prompt version, time and the last error. Each observation
 contains a description, location, date, time, duration, witnesses,
@@ -536,6 +540,28 @@ Summary and extraction track their state independently (`summary_status`, `extra
 pending / done / failed / skipped), so either can be re-run. Each task can use its own
 endpoint, model and prompt: URLs and key variables are defined once under `endpoints:`, and each entry under `tasks:` (`summary`, `extract`) picks an `endpoint`, `model` and `prompt` file in `config.yaml`; prompts live in
 `prompts/` next to `config.yaml` (edit them freely) and the version is taken from the file name (`extract.v1.md`).
+
+### Questions and answers
+
+The `/qa` page searches summary embeddings and sends the question, matching
+summaries, titles and source URLs to the LLM. It displays the generated answer
+instead of the search results. If there are no matches, no LLM call is made.
+Configure its endpoint, optional model override, prompt and maximum summary
+context like the other tasks:
+
+```yaml
+tasks:
+  rag:
+    endpoint: local
+    prompt: rag_prompt.md
+    max_input_chars: 50000
+```
+
+`storage.rag.top_k` controls the number of matches; `max_input_chars` limits
+their combined context, truncating it when necessary. The default prompt is
+`prompts/rag_prompt.md`. The old `storage.rag.llm_*` Q&A settings are no longer
+used; configure `tasks.rag` instead. The `/api/rag/qa` endpoint still accepts
+`use_llm=false` for search-only clients and returns `rag_results`.
 
 ### LLM call log
 

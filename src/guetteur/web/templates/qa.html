@@ -1,0 +1,124 @@
+{% extends "base.html" %}{% block body %}
+<section><h2>Q&A the Data</h2>
+<p class="meta">Ask questions about the articles in the RAG database. Answers are generated from matching article summaries.</p></section>
+
+<section class="qa-container">
+  <div class="qa-input-panel">
+    <form id="qa-form" onsubmit="handleQASubmit(event)">
+      <div style="display:flex;gap:.5rem;width:100%">
+        <input type="text" id="qa-query" name="q" placeholder="Ask a question about the data..." style="flex:1" required>
+        <button type="submit" id="qa-submit-btn">Ask</button>
+      </div>
+      <div style="margin-top:.5rem;display:flex;gap:.5rem;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:.35rem;margin:0">
+          <select id="qa-lang" style="margin:0">
+            <option value="">Both languages</option>
+            <option value="en">English</option>
+            <option value="fr">Français</option>
+          </select>
+        </label>
+      </div>
+    </form>
+  </div>
+
+  <div id="qa-loading" style="display:none;padding:1rem;text-align:center">
+    <p>Processing your question...</p>
+  </div>
+
+  <div id="qa-results"></div>
+</section>
+
+<script>
+async function handleQASubmit(event) {
+  event.preventDefault();
+  
+  const query = document.getElementById('qa-query').value.trim();
+  const lang = document.getElementById('qa-lang').value;
+  const submitBtn = document.getElementById('qa-submit-btn');
+  const resultsDiv = document.getElementById('qa-results');
+  const loadingDiv = document.getElementById('qa-loading');
+  
+  if (!query) return;
+  
+  // Show loading
+  submitBtn.disabled = true;
+  resultsDiv.innerHTML = '';
+  loadingDiv.style.display = 'block';
+  
+  try {
+    const params = new URLSearchParams({
+      q: query,
+      lang: lang
+    });
+    
+    const response = await fetch('/api/rag/qa?' + params);
+    const data = await response.json();
+    
+    loadingDiv.style.display = 'none';
+    
+    if (!response.ok) {
+      showQAResult('Error: ' + (data.detail || 'Unknown error'), true);
+      return;
+    }
+    
+    showQAResult(data.llm_response || 'No source documents found matching your query.');
+  } catch (err) {
+    loadingDiv.style.display = 'none';
+    showQAResult('Error: ' + err.message, true);
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+function showQAResult(text, isError = false) {
+  const card = document.createElement('div');
+  card.className = 'card qa-llm-response';
+  if (!isError) {
+    const heading = document.createElement('h3');
+    heading.textContent = 'Answer';
+    card.appendChild(heading);
+  }
+  const body = document.createElement('div');
+  body.textContent = text;
+  body.style.whiteSpace = 'pre-wrap';
+  body.style.overflowWrap = 'anywhere';
+  if (isError) body.className = 'err';
+  card.appendChild(body);
+  document.getElementById('qa-results').replaceChildren(card);
+}
+</script>
+
+<style>
+.qa-container {
+  display: grid;
+  gap: 1rem;
+}
+
+.qa-input-panel {
+  background: #181d27;
+  border-radius: 8px;
+  padding: 1rem;
+  border: 1px solid #334052;
+}
+
+.qa-input-panel form {
+  display: flex;
+  flex-direction: column;
+}
+
+#qa-query {
+  font-size: 1rem;
+  padding: .5rem;
+}
+
+.qa-llm-response {
+  background: #0f1218;
+  border-left: 3px solid #7cb7ff;
+}
+
+.qa-llm-response h3 {
+  margin-top: 0;
+  color: #7cb7ff;
+}
+</style>
+{% endblock %}

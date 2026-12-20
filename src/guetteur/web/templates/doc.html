@@ -58,6 +58,7 @@
 </table>
 </div>
 {% elif observation_extraction and observation_extraction.status == 'done' %}<p class="meta">No observations found.</p>{% endif %}
+<form method="post" action="/doc/{{d.id}}/extract-observations"><button type="submit" onclick="this.textContent='Extracting observations…';">{{'Re-extract observations' if observation_extraction and observation_extraction.attempts else 'Extract observations'}}</button></form>
 </div>
 {% if d.content_origin == 'source_description' %}<p class="meta">No text was extracted from the PDF. Analysis uses the source description below instead.</p>{% endif %}
 <details><summary>{{'Source description used for analysis' if d.content_origin == 'source_description' else 'Extracted text'}} ({{d.content_text|length}} chars)</summary><pre style="white-space:pre-wrap">{{d.content_text}}</pre></details>

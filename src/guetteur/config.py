@@ -83,6 +83,13 @@ class RAG(BaseModel):
     min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)  # Minimum similarity for search results
     top_k: int = Field(default=5, gt=0)  # Number of top results to return
     embedding_model: str = "text-embedding-3-small"  # Model for embeddings
+    # Legacy Q&A settings, retained for config compatibility; Q&A now uses tasks.rag.
+    llm_enabled: bool = False  # Enable RAG Q&A chat with data
+    llm_endpoint: str | None = None  # Endpoint key from config.endpoints; None uses default llm
+    llm_model: str | None = None  # Model name; None uses endpoint's default
+    llm_system_prompt: str = "You are a helpful assistant answering questions based on provided articles."
+    llm_max_context_chars: int = Field(default=8000, gt=0)  # Max chars from RAG results to pass to LLM
+    llm_top_results: int = Field(default=3, gt=0)  # Number of RAG results to send to LLM
 
 
 class Storage(BaseModel):
@@ -156,7 +163,8 @@ class Config(BaseModel):
         defaults = {"summary": dict(prompt="summary.v2.md"),
                     "extract": dict(prompt="extract.v1.md", max_input_chars=20000, batch_size=10),
                     "extract_observation": dict(prompt="extract-observation.v1.md", max_input_chars=20000, batch_size=10),
-                    "corpus_summary": dict(prompt="corpus-summary.v1.md", max_input_chars=120000, batch_size=1)}
+                    "corpus_summary": dict(prompt="corpus-summary.v1.md", max_input_chars=120000, batch_size=1),
+                    "rag": dict(prompt="rag_prompt.md", max_input_chars=50000)}
         if name not in defaults:
             raise KeyError(name)
         t = self.tasks.get(name) or Task()

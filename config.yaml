@@ -234,20 +234,25 @@ tasks:
   summary:
     endpoint: local
     prompt: summary.v2.md
-    max_input_chars: 50000
+    max_input_chars: 100000
     batch_size: 9                  # documents per run
 
   extract_observation:
     endpoint: local
     prompt: extract-observation.v1.md
-    max_input_chars: 30000
+    max_input_chars: 100000
 
   extract:
     endpoint: local
     prompt: extract.v4.md
-    max_input_chars: 50000
+    max_input_chars: 100000
     batch_size: 6
     min_relevance: 3               # skip documents whose summary relevance is lower
+
+  rag:
+    endpoint: local
+    prompt: rag_prompt.md
+    max_input_chars: 50000         # maximum characters of retrieved summaries
 
   corpus_summary:
     endpoint: google

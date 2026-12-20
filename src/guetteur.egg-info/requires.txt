@@ -18,6 +18,7 @@ youtube-transcript-api
 yt-dlp
 markdown
 beautifulsoup4
+sentence-transformers
 
 [tts]
 piper-tts

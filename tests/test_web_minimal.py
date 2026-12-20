@@ -14,7 +14,7 @@ def test_web_browsing_without_optional_processing_dependencies(tmp_path, monkeyp
 
     for path in ("/health", "/observations", "/api/observations/map", "/entities", "/graph", "/static/leaflet.js"):
         assert client.get(path).status_code == 200
-    for path in ("/doc/1/extract", "/doc/1/summarise", "/doc/1/translate"):
+    for path in ("/doc/1/extract", "/doc/1/extract-observations", "/doc/1/summarise", "/doc/1/translate"):
         response = client.post(path)
         assert response.status_code == 503
         assert "unavailable" in response.json()["detail"]

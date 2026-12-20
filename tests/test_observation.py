@@ -110,6 +110,50 @@ def test_pending_and_invalid_document_are_visible(env):
     assert "Last extraction failed" in client.get("/doc/1").text
 
 
+def test_article_observation_extraction_and_retry(env, monkeypatch):
+    from guetteur.llm import observation as observation_module
+
+    cfg, S = env
+    with S() as s:
+        s.add(Document(source_id="source", url="https://example.test/2", title="Other",
+                       content_text="Other report", content_hash="other"))
+        s.commit()
+    llm = Client([json.dumps({"observations": [observation()]}),
+                  '{"observations": [}',
+                  json.dumps({"observations": [observation("Updated evidence")]})])
+    original = observation_module.extract_observations_by_id
+    monkeypatch.setattr(observation_module, "extract_observations_by_id",
+                        lambda cfg, session, doc_id: original(cfg, session, doc_id, client=llm))
+    client = TestClient(create_app(cfg, S))
+
+    assert 'action="/doc/1/extract-observations"' in client.get("/doc/1").text
+    assert "Extract observations</button>" in client.get("/doc/1").text
+    response = client.post("/doc/1/extract-observations", follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/doc/1#observations"
+    assert "Re-extract observations</button>" in client.get("/doc/1").text
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction).where(ObservationExtraction.document_id == 1))
+        row.attempts = 3
+        s.commit()
+
+    assert client.post("/doc/1/extract-observations", follow_redirects=False).status_code == 303
+    page = client.get("/doc/1").text
+    assert "Last extraction failed" in page and "A triangle over Paris" in page
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction))
+        assert row.status == "failed" and row.attempts == 4
+        assert s.scalar(select(ObservationRecord)).evidence == "A triangle over Paris"
+        assert s.get(Document, 2).observation_extraction is None
+
+    assert client.post("/doc/1/extract-observations", follow_redirects=False).status_code == 303
+    with S() as s:
+        row = s.scalar(select(ObservationExtraction))
+        assert row.status == "done" and row.attempts == 5 and row.error is None
+        assert row.data[0]["evidence"] == "Updated evidence"
+        assert [record.evidence for record in s.scalars(select(ObservationRecord))] == ["Updated evidence"]
+    assert client.post("/doc/99/extract-observations", follow_redirects=False).status_code == 404
+
+
 def test_observations_view_displays_records_and_paginates(env):
     cfg, S = env
     cfg.web.main_page_limit = 1

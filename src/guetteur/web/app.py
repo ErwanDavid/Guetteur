@@ -578,6 +578,12 @@ def create_app(cfg: Config, Session) -> FastAPI:
             headers={"Content-Disposition": f'attachment; filename="{export_filename(summary.source_id, summary_id)}"'},
         )
 
+    @app.get("/qa")
+    def qa_page(request: Request):
+        """Q&A chat interface with RAG data."""
+        require_web_dependencies("RAG Q&A", "sqlalchemy")
+        return TEMPLATES.TemplateResponse(request, "qa.html", {"section": "qa"})
+
     @app.get("/entities")
     def entities(request: Request, type: str | None = None, q: str | None = None,
                  predicate: str | None = None):
@@ -724,6 +730,16 @@ def create_app(cfg: Config, Session) -> FastAPI:
             raise HTTPException(404)
         return RedirectResponse(f"/doc/{doc_id}" + ("" if ok else "?extract_failed=1"), status_code=303)
 
+    @app.post("/doc/{doc_id}/extract-observations")
+    def extract_observations_doc(doc_id: int):
+        require_web_dependencies("Observation extraction", "openai")
+        from ..llm.observation import extract_observations_by_id
+        try:
+            extract_observations_by_id(cfg, Session, doc_id)
+        except KeyError:
+            raise HTTPException(404)
+        return RedirectResponse(f"/doc/{doc_id}#observations", status_code=303)
+
     @app.post("/doc/{doc_id}/summarise")
     def summarise_doc(doc_id: int):
         require_web_dependencies("Summarisation", "openai")
@@ -799,5 +815,36 @@ def create_app(cfg: Config, Session) -> FastAPI:
             "count": len(results),
             "results": results,
         })
+
+    @app.get("/api/rag/qa")
+    def rag_qa_api(q: str, use_llm: bool = True, lang: str | None = None):
+        """Query RAG with optional LLM answer generation.
+        
+        Query parameters:
+        - q: search query / question
+        - use_llm: whether to include LLM answer (default: true)
+        - lang: language filter (fr/en, default: both)
+        
+        Returns:
+            {
+                "query": str,
+                "rag_results": [{document_id, language, summary, similarity, title, url}, ...],
+                "llm_response": str or null,
+                "error": str or null
+            }
+        """
+        require_web_dependencies("RAG Q&A", "sqlalchemy")
+        from ..rag_qa import query_rag_qa
+        
+        if not q or len(q.strip()) < 2:
+            raise HTTPException(400, "Query must be at least 2 characters")
+        
+        with Session() as doc_s:
+            result = query_rag_qa(cfg, doc_s, q, use_llm=use_llm, language=lang)
+        
+        if result.get("error"):
+            raise HTTPException(400, result["error"])
+        
+        return JSONResponse(result)
 
     return app

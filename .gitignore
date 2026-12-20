@@ -13,5 +13,8 @@ poesy.txt
 audio/
 voices/
 toPyA-17.tar.gz
-guetteur_live.sqlite3-shm
-guetteur_live.sqlite3-wal
+guetteur_live.sqlite3-shm*
+guetteur_live.sqlite3-wal*
+guetteur_live_vectors.db-shm*
+guetteur_live_vectors.db-wal*
+guetteur-20261219-201334.sqlite3Zone.Identifier*

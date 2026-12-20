@@ -183,6 +183,9 @@ tasks:
     prompt: "extract.v1.md"
     max_input_chars: 20000
     batch_size: 10
+  rag:
+    prompt: "rag_prompt.md"
+    max_input_chars: 50000
 
 
 # Logging configuration

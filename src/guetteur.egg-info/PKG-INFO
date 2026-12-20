@@ -22,6 +22,7 @@ Requires-Dist: youtube-transcript-api
 Requires-Dist: yt-dlp
 Requires-Dist: markdown
 Requires-Dist: beautifulsoup4
+Requires-Dist: sentence-transformers
 Provides-Extra: wsgi
 Requires-Dist: a2wsgi; extra == "wsgi"
 Provides-Extra: tts
