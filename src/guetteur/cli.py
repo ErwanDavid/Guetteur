@@ -564,3 +564,84 @@ def add_is_a(
                 created += 1
         s.commit()
     typer.echo(f"Added {created} IS_A relations.")
+
+
+@app.command("rag-chunk")
+@app.command("rag-build")
+def rag_build(
+    config: Path = Cfg,
+):
+    """Build RAG index from article summaries (FR + EN)."""
+    from .db import Document, Summary
+    from .rag import initialize_rag
+    
+    cfg = load_config(config)
+    DocSession = make_session_factory(cfg.storage.url)
+    RAGSession = make_session_factory(cfg.storage.rag_url or cfg.storage.url)
+    
+    rag_config = cfg.storage.rag.model_dump()
+    
+    with DocSession() as doc_s, RAGSession() as rag_s:
+        rag = initialize_rag(doc_s, rag_s, None, rag_config)
+        
+        # Count documents with summaries
+        doc_count = doc_s.query(Document).join(Summary).count()
+        typer.echo(f"Building RAG index from {doc_count} article summaries...")
+        typer.echo(f"Configuration: embedding_model={rag.embedding_model}, batch_size={rag.batch_size}")
+        typer.echo(f"Languages: FR + EN (multilingual)")
+        
+        # Build index from summaries
+        created = rag.build_summaries_index()
+        typer.echo(f"✓ RAG index complete: {created} embeddings from {doc_count} articles")
+
+
+def rag_chunk(
+    config: Path = Cfg,
+    document_id: int | None = typer.Option(None, "--id", "-i", help="Unused (summaries don't need chunking)"),
+):
+    """DEPRECATED: Chunking is no longer needed. RAG v2 uses article summaries directly."""
+    typer.echo("⚠️  RAG v2 uses article summaries instead of chunking.")
+    typer.echo("Run 'guetteur rag-build' instead to build the index.")
+
+
+@app.command("rag-embed")
+def rag_embed(
+    config: Path = Cfg,
+    document_id: int | None = typer.Option(None, "--id", "-i", help="Unused (embedded in rag-build)"),
+):
+    """DEPRECATED: Embedding is now done in rag-build. RAG v2 embeds all summaries at once."""
+    typer.echo("⚠️  RAG v2 embeds summaries as part of rag-build.")
+    typer.echo("Run 'guetteur rag-build' instead to build the complete index.")
+
+
+@app.command("rag-search")
+def rag_search(
+    query: str = typer.Argument(..., help="Search query"),
+    config: Path = Cfg,
+    language: str = typer.Option(None, "--lang", "-l", help="Filter by language (fr/en, default: both)"),
+):
+    """Search article summaries using RAG (FR + EN)."""
+    from .rag import initialize_rag
+    
+    cfg = load_config(config)
+    DocSession = make_session_factory(cfg.storage.url)
+    RAGSession = make_session_factory(cfg.storage.rag_url or cfg.storage.url)
+    
+    rag_config = cfg.storage.rag.model_dump()
+    
+    with DocSession() as doc_s, RAGSession() as rag_s:
+        rag = initialize_rag(doc_s, rag_s, None, rag_config)
+        results = rag.search(query, language=language)
+        
+        if not results:
+            typer.echo("No results found")
+            return
+        
+        lang_filter = f" ({language.upper()})" if language else " (FR + EN)"
+        typer.echo(f"Found {len(results)} results{lang_filter} for: {query}\n")
+        for i, result in enumerate(results, 1):
+            typer.echo(f"{i}. [{result['similarity']:.3f}] 🌐 {result['language'].upper()}")
+            typer.echo(f"   {result['title']}")
+            typer.echo(f"   URL: {result['url']}")
+            typer.echo(f"   Summary: {result['summary'][:150]}...")
+            typer.echo()

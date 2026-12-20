@@ -241,6 +241,47 @@ class Relation(Base):
     object: Mapped[Entity] = relationship(foreign_keys=[object_id])
 
 
+class DocumentChunk(Base):
+    __tablename__ = "document_chunk"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"), index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer)  # order within document
+    text: Mapped[str] = mapped_column(Text)
+    char_start: Mapped[int] = mapped_column(Integer)  # character offset in original content
+    char_end: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Embedding(Base):
+    __tablename__ = "embedding"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chunk_id: Mapped[int] = mapped_column(ForeignKey("document_chunk.id"), unique=True, index=True)
+    model: Mapped[str] = mapped_column(String(100))  # e.g., "text-embedding-3-small"
+    vector: Mapped[str] = mapped_column(Text)  # JSON-encoded vector for SQLite compatibility
+    vector_dimension: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SummaryEmbedding(Base):
+    """RAG embeddings built from article summaries (not chunks).
+    
+    One embedding per summary per language:
+    - Original language summary (from Summary table)
+    - French translation (from Translation table with lang='fr')
+    - English translation (from Translation table with lang='en')
+    """
+    __tablename__ = "summary_embedding"
+    __table_args__ = (UniqueConstraint("document_id", "language"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"), index=True)
+    language: Mapped[str] = mapped_column(String(8), index=True)  # e.g., "en", "fr"
+    summary_text: Mapped[str] = mapped_column(Text)  # The actual summary being embedded
+    model: Mapped[str] = mapped_column(String(100))  # e.g., "multilingual-e5-large"
+    vector: Mapped[str] = mapped_column(Text)  # JSON-encoded vector for SQLite compatibility
+    vector_dimension: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 def _migrate(engine) -> None:
     """Minimal in-place migration: replace document.status with per-stage statuses."""
     from sqlalchemy import inspect, text

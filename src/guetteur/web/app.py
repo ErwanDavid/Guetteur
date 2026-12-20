@@ -769,4 +769,35 @@ def create_app(cfg: Config, Session) -> FastAPI:
         log.info("deleted document %s", doc_id)
         return RedirectResponse("/", status_code=303)
 
+    @app.get("/api/rag/search")
+    def rag_search_api(q: str):
+        """Search documents using RAG.
+        
+        Query parameters:
+        - q: search query
+        
+        Note: search settings (top_k, min_similarity) are configured in config.yaml under storage.rag
+        """
+        require_web_dependencies("RAG search", "sqlalchemy")
+        from ..rag import initialize_rag
+        
+        if not q or len(q.strip()) < 2:
+            raise HTTPException(400, "Query must be at least 2 characters")
+        
+        rag_config = cfg.storage.rag.model_dump()
+        
+        with Session() as doc_s:
+            # Create separate RAG session
+            from ..db import make_session_factory
+            RAGSession = make_session_factory(cfg.storage.rag_url or cfg.storage.url)
+            with RAGSession() as rag_s:
+                rag = initialize_rag(doc_s, rag_s, None, rag_config)
+                results = rag.search(q)
+        
+        return JSONResponse({
+            "query": q,
+            "count": len(results),
+            "results": results,
+        })
+
     return app

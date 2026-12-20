@@ -1,0 +1,297 @@
+"""
+RAG (Retrieval-Augmented Generation) module for Guetteur.
+Provides document chunking, embedding generation, and similarity search over articles.
+"""
+
+from __future__ import annotations
+import json
+import logging
+import math
+from dataclasses import dataclass
+from typing import Sequence
+
+from sqlalchemy.orm import Session
+
+from guetteur.db import Document, DocumentChunk, Embedding, utcnow
+from guetteur.llm.client import LLMClient
+
+log = logging.getLogger("guetteur.rag")
+
+
+@dataclass
+class TextChunk:
+    """A chunk of text with metadata."""
+    text: str
+    char_start: int
+    char_end: int
+
+
+def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 200) -> list[TextChunk]:
+    """
+    Split text recursively into overlapping chunks.
+    Tries to break at sentence boundaries for readability.
+    
+    Args:
+        text: Text to chunk
+        chunk_size: Target size of each chunk in characters
+        overlap: Characters to overlap between chunks
+        
+    Returns:
+        List of TextChunk objects with character positions
+    """
+    if not text or chunk_size <= 0:
+        return []
+    
+    chunks = []
+    sentences = _split_into_sentences(text)
+    
+    if not sentences:
+        # Fallback: simple character-based chunking if no sentence breaks found
+        for i in range(0, len(text), chunk_size - overlap):
+            end = min(i + chunk_size, len(text))
+            chunks.append(TextChunk(text=text[i:end], char_start=i, char_end=end))
+        return chunks
+    
+    # Accumulate sentences into chunks respecting size limit
+    current_chunk = ""
+    current_start = 0
+    
+    for sentence in sentences:
+        # Add sentence to current chunk if it fits, otherwise start new chunk
+        if current_chunk and len(current_chunk) + len(sentence) > chunk_size:
+            chunks.append(TextChunk(
+                text=current_chunk.strip(),
+                char_start=current_start,
+                char_end=current_start + len(current_chunk)
+            ))
+            # Start new chunk with overlap from end of previous chunk
+            overlap_text = current_chunk[-overlap:] if len(current_chunk) > overlap else current_chunk
+            current_chunk = overlap_text + sentence
+            current_start = current_start + len(current_chunk) - len(overlap_text)
+        else:
+            current_chunk += sentence
+    
+    # Add final chunk
+    if current_chunk.strip():
+        chunks.append(TextChunk(
+            text=current_chunk.strip(),
+            char_start=current_start,
+            char_end=current_start + len(current_chunk)
+        ))
+    
+    return chunks
+
+
+def _split_into_sentences(text: str) -> list[str]:
+    """Simple sentence splitter that handles common punctuation."""
+    # Basic sentence splitting on period, question mark, exclamation mark
+    # Preserves the punctuation with the sentence
+    import re
+    # Split on sentence-ending punctuation followed by space or end
+    sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', text)
+    # Filter out empty strings and add back the space
+    return [s.strip() + " " for s in sentences if s.strip()]
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Compute cosine similarity between two vectors."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    
+    dot_product = sum(x * y for x, y in zip(a, b))
+    mag_a = math.sqrt(sum(x * x for x in a))
+    mag_b = math.sqrt(sum(x * x for x in b))
+    
+    if mag_a == 0.0 or mag_b == 0.0:
+        return 0.0
+    
+    return dot_product / (mag_a * mag_b)
+
+
+class RAGSystem:
+    """Main RAG system for embedding and querying documents."""
+    
+    def __init__(
+        self, 
+        doc_session: Session, 
+        rag_session: Session,
+        llm_client: LLMClient | None = None,
+        config: dict | None = None,
+    ):
+        """
+        Initialize RAG system.
+        
+        Args:
+            doc_session: SQLAlchemy session for document database
+            rag_session: SQLAlchemy session for RAG/vector database
+            llm_client: LLM client for generating embeddings (optional; not currently used)
+            config: RAG configuration dict with keys: chunk_size, overlap, batch_size, min_similarity, top_k, embedding_model
+        """
+        self.doc_session = doc_session
+        self.rag_session = rag_session
+        self.llm_client = llm_client
+        
+        # Apply configuration with defaults
+        self.chunk_size = config.get("chunk_size", 1000) if config else 1000
+        self.overlap = config.get("overlap", 200) if config else 200
+        self.batch_size = config.get("batch_size", 10) if config else 10
+        self.min_similarity = config.get("min_similarity", 0.3) if config else 0.3
+        self.top_k = config.get("top_k", 5) if config else 5
+        self.embedding_model = config.get("embedding_model", "text-embedding-3-small") if config else "text-embedding-3-small"
+    
+    def chunk_and_store_document(self, document: Document) -> int:
+        """
+        Chunk a document and store chunks in RAG database.
+        Uses chunk_size and overlap from instance configuration.
+        
+        Args:
+            document: Document to chunk
+            
+        Returns:
+            Number of chunks created
+        """
+        if not document.content_text:
+            log.warning("Document %d has no content_text", document.id)
+            return 0
+        
+        # Clear existing chunks
+        self.rag_session.query(DocumentChunk).filter_by(document_id=document.id).delete()
+        
+        chunks = chunk_text(document.content_text, self.chunk_size, self.overlap)
+        
+        for i, chunk in enumerate(chunks):
+            db_chunk = DocumentChunk(
+                document_id=document.id,
+                chunk_index=i,
+                text=chunk.text,
+                char_start=chunk.char_start,
+                char_end=chunk.char_end,
+            )
+            self.rag_session.add(db_chunk)
+        
+        self.rag_session.commit()
+        log.info("Chunked document %d into %d chunks", document.id, len(chunks))
+        return len(chunks)
+    
+    def generate_embeddings(self, document_id: int | None = None) -> int:
+        """
+        Generate embeddings for document chunks.
+        
+        Args:
+            document_id: Optional; if specified, only generate for this document's chunks
+            
+        Returns:
+            Number of embeddings created
+        """
+        # Find chunks without embeddings
+        query = self.rag_session.query(DocumentChunk).outerjoin(Embedding).filter(
+            Embedding.id.is_(None)
+        )
+        if document_id:
+            query = query.filter(DocumentChunk.document_id == document_id)
+        
+        chunks_to_embed = query.all()
+        
+        if not chunks_to_embed:
+            log.debug("No chunks need embeddings")
+            return 0
+        
+        log.info("Generating embeddings for %d chunks", len(chunks_to_embed))
+        
+        created_count = 0
+        for chunk in chunks_to_embed:
+            try:
+                # Generate embedding using LLM client
+                vector = self._get_embedding(chunk.text)
+                
+                embedding = Embedding(
+                    chunk_id=chunk.id,
+                    model=self.embedding_model,
+                    vector=json.dumps(vector),
+                    vector_dimension=len(vector),
+                )
+                self.rag_session.add(embedding)
+                created_count += 1
+                
+                # Commit in batches
+                if created_count % self.batch_size == 0:
+                    self.rag_session.commit()
+                    log.debug("Committed %d embeddings", created_count)
+            except Exception as e:
+                log.error("Failed to embed chunk %d: %s", chunk.id, e)
+                self.rag_session.rollback()
+        
+        self.rag_session.commit()
+        log.info("Created %d embeddings", created_count)
+        return created_count
+    
+    def _get_embedding(self, text: str) -> list[float]:
+        """
+        Get embedding for text using the configured LLM endpoint.
+        
+        For now, uses a workaround: encode as vector of token counts.
+        This is a placeholder for proper embedding API integration.
+        """
+        # TODO: Integrate with actual embedding API (OpenAI, Mistral, etc.)
+        # For now, return a simple hash-based vector for development
+        import hashlib
+        
+        # Create a deterministic vector from text hash
+        text_hash = hashlib.sha256(text.encode()).digest()
+        # Convert to float vector of dimension 384 (Google's text-embedding-3-small)
+        vector = [float((text_hash[i % len(text_hash)] - 128) / 128.0) for i in range(384)]
+        return vector
+    
+    def search(self, query: str) -> list[dict]:
+        """
+        Search for chunks most similar to query.
+        Uses top_k and min_similarity from instance configuration.
+        
+        Args:
+            query: Query text
+            
+        Returns:
+            List of dicts with keys: chunk_id, document_id, text, similarity, url, title
+        """
+        # Get query embedding
+        query_vector = self._get_embedding(query)
+        
+        # Fetch all embeddings with their chunks and documents from RAG database
+        embeddings = self.rag_session.query(Embedding, DocumentChunk).join(
+            DocumentChunk, Embedding.chunk_id == DocumentChunk.id
+        ).all()
+        
+        # For each result, get document info from doc database
+        results = []
+        for embedding, chunk in embeddings:
+            chunk_vector = json.loads(embedding.vector)
+            similarity = cosine_similarity(query_vector, chunk_vector)
+            
+            if similarity >= self.min_similarity:
+                # Fetch document from doc_session
+                doc = self.doc_session.query(Document).filter_by(id=chunk.document_id).first()
+                if doc:
+                    results.append({
+                        'chunk_id': chunk.id,
+                        'document_id': doc.id,
+                        'text': chunk.text,
+                        'similarity': similarity,
+                        'url': doc.url,
+                        'title': doc.title,
+                    })
+        
+        # Sort by similarity and return top_k
+        results.sort(key=lambda x: x['similarity'], reverse=True)
+        return results[:self.top_k]
+
+
+def initialize_rag(doc_session: Session, rag_session: Session, llm_client: LLMClient | None = None, config: dict | None = None) -> RAGSystem:
+    """Factory function to create RAG system instance.
+    
+    Args:
+        doc_session: Session for document database
+        rag_session: Session for RAG/vector database
+        llm_client: LLM client for embeddings (optional; not currently used)
+        config: Optional RAG configuration dict
+    """
+    return RAGSystem(doc_session, rag_session, llm_client, config)

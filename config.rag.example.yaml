@@ -1,0 +1,191 @@
+# Example Guetteur Configuration with RAG Settings
+# 
+# This file demonstrates all configurable RAG parameters.
+# Copy and modify as needed for your use case.
+
+# Storage configuration
+storage:
+  # Main database URL
+  url: sqlite:///./guetteur.db
+  
+  # Optional: separate database for vector embeddings
+  # Uncomment to use separate database (recommended for production)
+  # rag_url: sqlite:///./vectors.db
+  
+  # RAG (Retrieval-Augmented Generation) settings
+  rag:
+    # Enable/disable RAG system
+    enabled: true
+    
+    # Chunk size in characters
+    # - Smaller (500-800): More granular, more chunks, slower search
+    # - Medium (1000-1500): Balanced (default: 1000)
+    # - Larger (2000+): Fewer chunks, faster but less precise
+    chunk_size: 1000
+    
+    # Character overlap between chunks
+    # - Preserves context at chunk boundaries
+    # - Usually: overlap = chunk_size / 5
+    # - 0 = no overlap, up to chunk_size for maximum overlap
+    overlap: 200
+    
+    # Number of embeddings to process before database commit
+    # - Smaller (1-5): More commits, slower but stable
+    # - Medium (10-20): Balanced (default: 10)
+    # - Larger (30-100): Fewer commits, faster on big datasets
+    batch_size: 10
+    
+    # Minimum similarity threshold for search results (0.0 to 1.0)
+    # - 1.0 = Identical text
+    # - 0.7 = Very similar
+    # - 0.5 = Somewhat related
+    # - 0.3 = Loosely related (default)
+    # - 0.0 = Any result
+    min_similarity: 0.3
+    
+    # Number of top results to return per search
+    # - 3-5 for CLI/quick results
+    # - 10-15 for web UI with pagination
+    # - 50+ for downstream processing
+    top_k: 5
+    
+    # Embedding model name
+    # Currently: hash-based placeholder (ready for real API)
+    # Future options: "text-embedding-3-small", "mistral-embed", etc.
+    embedding_model: "text-embedding-3-small"
+
+
+# ============================================================================
+# Example: Configuration for detailed search
+# ============================================================================
+# storage:
+#   url: sqlite:///./guetteur.db
+#   rag_url: sqlite:///./vectors_detail.db
+#   rag:
+#     enabled: true
+#     chunk_size: 500        # Smaller chunks for precision
+#     overlap: 100           # Less overlap
+#     batch_size: 10
+#     min_similarity: 0.4    # Stricter matching
+#     top_k: 3              # Fewer results
+#     embedding_model: "text-embedding-3-small"
+
+
+# ============================================================================
+# Example: Configuration for large scale (10k+ articles)
+# ============================================================================
+# storage:
+#   url: postgresql://user:password@localhost/guetteur
+#   rag_url: postgresql://user:password@localhost/guetteur_vectors
+#   rag:
+#     enabled: true
+#     chunk_size: 1500       # Larger chunks = fewer total
+#     overlap: 300           # Still good context
+#     batch_size: 50         # Faster processing
+#     min_similarity: 0.3
+#     top_k: 10             # Return more options
+#     embedding_model: "text-embedding-3-small"
+
+
+# ============================================================================
+# Example: Configuration for web application
+# ============================================================================
+# storage:
+#   url: sqlite:///./guetteur.db
+#   rag_url: sqlite:///./vectors.db
+#   rag:
+#     enabled: true
+#     chunk_size: 800        # Balance between results and relevance
+#     overlap: 150
+#     batch_size: 15
+#     min_similarity: 0.25   # Broader results for discovery
+#     top_k: 15             # Support pagination
+#     embedding_model: "text-embedding-3-small"
+
+
+# ============================================================================
+# Example: Configuration for CLI tool
+# ============================================================================
+# storage:
+#   url: sqlite:///./guetteur.db
+#   rag:
+#     enabled: true
+#     chunk_size: 1000
+#     overlap: 200
+#     batch_size: 10
+#     min_similarity: 0.35   # Stricter for focused results
+#     top_k: 3              # Quick output
+#     embedding_model: "text-embedding-3-small"
+
+
+# ============================================================================
+# Example: Configuration for memory-constrained systems
+# ============================================================================
+# storage:
+#   url: sqlite:///./guetteur.db
+#   rag:
+#     enabled: true
+#     chunk_size: 800        # Smaller chunks
+#     overlap: 50           # Minimal overlap
+#     batch_size: 5         # Smaller batches
+#     min_similarity: 0.3
+#     top_k: 5
+#     embedding_model: "text-embedding-3-small"
+
+
+# Article sources configuration
+keywords: []
+
+sources:
+  defaults:
+    interval_minutes: 60
+  items: []
+
+
+# LLM configuration
+llm:
+  base_url: "http://localhost:11434/v1"
+  api_key_env: "OPENAI_API_KEY"
+  model: "llama3.1:8b"
+  response_format: "auto"
+  max_input_chars: 12000
+  system_prompt: ""
+  prompt_version: "v1"
+  batch_size: 20
+
+
+# Web server configuration
+web:
+  host: "127.0.0.1"
+  port: 8000
+  main_page_limit: 20
+
+
+# TTS (Text-to-Speech) configuration
+tts:
+  enabled: false
+  languages: ["fr"]
+  voices:
+    en: "en_US-lessac-medium"
+    fr: "fr_FR-siwis-medium"
+  voice_dir: "voices"
+  audio_dir: "audio"
+  min_relevance: 0
+  batch_size: 5
+  interval_minutes: 10
+
+
+# Tasks configuration (summary, extract, etc.)
+tasks:
+  summary:
+    prompt: "summary.v2.md"
+  extract:
+    prompt: "extract.v1.md"
+    max_input_chars: 20000
+    batch_size: 10
+
+
+# Logging configuration
+llm_log: "logs/llm.jsonl"
+llm_verbose: false
+TIME_WAIT_SEC: 0

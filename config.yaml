@@ -3,8 +3,16 @@ vTIME_WAIT_SEC: 20  # seconds between successive summary, translation, or extrac
 # ── storage: database and logs ──
 storage:
   url: sqlite:///guetteur_live.sqlite3
+  rag_url: sqlite:///guetteur_live_vectors.db
   # url: postgresql+psycopg://guetteur:guetteur@localhost:5432/guetteur
   llm_log: logs/llm.json            # every LLM call; --llm-verbose adds full prompts/responses
+  rag:
+    # RAG v2: Builds embeddings from article summaries (FR + EN)
+    # No chunking needed - summaries are small, focused, pre-made
+    batch_size: 15                           # Embeddings per commit
+    min_similarity: 0.3                      # Search result threshold (0-1)
+    top_k: 8                                 # Maximum results
+    embedding_model: "multilingual-e5-large" # Multilingual model for FR + EN
 
 # ── sources: keywords, fetch defaults and the list of sources ──
 sources:
@@ -163,17 +171,6 @@ sources:
     - id: war-ufo-pursue-r8
       type: war_pursue
       url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=8
-      headers:
-        User-Agent: "Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0"
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        Accept-Language: "en-US,en;q=0.9"
-        Upgrade-Insecure-Requests: "1"
-        Sec-Fetch-Dest: document
-        Sec-Fetch-Mode: navigate
-        Sec-Fetch-Site: none
-        Sec-Fetch-User: "?1"
-        Priority: "u=0, i"
-        TE: trailers
     - id: war-ufo-pursue-r1
       type: war_pursue
       url: https://www.war.gov/Portals/1/Interactive/2026/UFO/uap-data.csv?release=1
@@ -219,7 +216,7 @@ tasks:
     local:
       base_url: "http://localhost:11434/v1"
       api_key_env: OLLAMA_API_KEY  # Ollama ignores the key.
-      model: qwen3-4b-qwen3.6-plus-reasoning-distilled # ministral-3:3b  # Alternative: gemma-4-e4b-uncensored-hauhaucs-aggressive
+      model: gemma4:e4b # qwen3-4b-qwen3.6-plus-reasoning-distilled # ministral-3:3b  # Alternative: gemma-4-e4b-uncensored-hauhaucs-aggressive
     mistral:
       base_url: "https://api.mistral.ai/v1/"
       api_key_env: MISTRAL_API_KEY
@@ -235,18 +232,18 @@ tasks:
   # Each task selects an endpoint. The endpoint provides its default model;
   # a task may still specify `model` to override it.
   summary:
-    endpoint: google
+    endpoint: local
     prompt: summary.v2.md
     max_input_chars: 50000
     batch_size: 9                  # documents per run
 
   extract_observation:
-    endpoint: google
+    endpoint: local
     prompt: extract-observation.v1.md
     max_input_chars: 30000
 
   extract:
-    endpoint: google
+    endpoint: local
     prompt: extract.v4.md
     max_input_chars: 50000
     batch_size: 6

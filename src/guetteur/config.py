@@ -74,8 +74,21 @@ class Task(BaseModel):
         return parts[-2] if len(parts) >= 3 else "v1"
 
 
+class RAG(BaseModel):
+    """RAG (Retrieval-Augmented Generation) system configuration."""
+    enabled: bool = True
+    chunk_size: int = Field(default=1000, gt=0)  # Characters per chunk
+    overlap: int = Field(default=200, ge=0)  # Character overlap between chunks
+    batch_size: int = Field(default=10, gt=0)  # Embeddings per batch
+    min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)  # Minimum similarity for search results
+    top_k: int = Field(default=5, gt=0)  # Number of top results to return
+    embedding_model: str = "text-embedding-3-small"  # Model for embeddings
+
+
 class Storage(BaseModel):
     url: str = "sqlite:///guetteur.db"
+    rag_url: str | None = None  # Optional separate vector/RAG database; defaults to same as url if not specified
+    rag: RAG = Field(default_factory=RAG)  # RAG system configuration
 
 
 class Defaults(BaseModel):
