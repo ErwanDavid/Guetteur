@@ -1,9 +1,23 @@
 {% extends "base.html" %}{% block body %}
+<style>
+.entity-summary-text p{white-space:pre-line}
+.entity-summary-text h1,.entity-summary-text h2,.entity-summary-text h3,.entity-summary-text h4{margin:1rem 0 .4rem;color:#fff;font-size:1.05rem}
+.entity-summary-text strong{color:#fff}
+.entity-summary-text pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
 <h2>{{e.name}} <span class="tag">{{e.type}}</span></h2>
 {% if e.aliases %}<p class="meta">aka {{e.aliases|join(', ')}}</p>{% endif %}
 {% if synonyms %}<h4>Synonyms</h4><ul>{% for synonym in synonyms %}<li>{{synonym.name}} <form action="/entity/{{e.id}}/synonyms/{{synonym.id}}/remove" method="post" style="display:inline"><button type="submit">Remove synonym</button></form></li>{% endfor %}</ul>{% endif %}
 {% if e.attrs %}<p class="meta">{{e.attrs}}</p>{% endif %}
 <p><a href="/graph?entity={{e.id}}&depth=1">Open in graph</a> · <a href="/graph?entity={{e.id}}&depth=2">2 hops</a></p>
+<section class="card" id="entity-summary"><h4>Entity summary</h4>
+{% if entity_summary %}
+<div class="entity-summary-text">{{entity_summary.text|markdown}}</div>
+<p class="meta">{{entity_summary.model}} · {{entity_summary.created_at}} · {{entity_summary.document_ids|length}} article(s) used{% if entity_summary.truncated %} · Some article text or articles were omitted to fit the input limit{% endif %}.</p>
+<details><summary>Articles used</summary><ul>{% for d in summary_docs %}<li><a href="/doc/{{d.id}}">{{d.title or d.url}}</a> <span class="meta">{{d.source_id}}</span></li>{% endfor %}</ul>{% if summary_docs|length < entity_summary.document_ids|length %}<p class="meta">Some articles are no longer available.</p>{% endif %}</details>
+{% else %}<p class="meta">Generate a summary from the text of articles mentioning this entity and its synonyms.</p>{% endif %}
+{% if summary_failed %}<p class="err">Entity summary failed. Check that articles have text and that the summary input limit is sufficient; see the logs. Any previous summary was kept.</p>{% endif %}
+<form method="post" action="/entity/{{e.id}}/summarise"><button type="submit" onclick="this.textContent='Summarising…';">{{'Regenerate summary' if entity_summary else 'Summarise entity'}}</button></form></section>
 <h4>Relations</h4><ul>{% for r in rels %}<li><a href="/entity/{{r.subject.id}}">{{r.subject.name}}</a> <b>{{r.predicate}}</b> <a href="/entity/{{r.object.id}}">{{r.object.name}}</a>
 <span class="meta">[{{r.asserted_as}}] “{{r.evidence}}” — <a href="/doc/{{r.document_id}}">doc {{r.document_id}}</a></span></li>{% endfor %}</ul>
 {% if related %}<h4>Most related {{e.type}}</h4><ul>{% for o in related %}<li><a href="/entity/{{o.id}}">{{o.name}}</a> <span class="meta">{{o.docs}} shared doc(s), {{o.shared}} shared neighbour(s)</span></li>{% endfor %}</ul>{% endif %}

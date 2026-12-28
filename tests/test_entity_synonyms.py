@@ -103,3 +103,65 @@ def test_entity_and_relation_overviews(tmp_path):
     assert "1 document ·" in first.text
     assert first.text.count('<div class="card"><a href="/entity/') == 25
     assert "Relation pages" not in first.text
+
+
+def test_entity_overview_filters_sources_and_synonyms(tmp_path):
+    Session = make_session_factory(f"sqlite:///{tmp_path}/sources.db")
+    with Session() as session:
+        session.add_all([
+            Entity(id=1, type="PERSON", key="alice", name="Alice"),
+            Entity(id=2, type="PERSON", key="alias", name="Alice Alias"),
+            Entity(id=3, type="PERSON", key="bob", name="Bob"),
+            Entity(id=4, type="PERSON", key="carol", name="Carol"),
+            Entity(id=5, type="PERSON", key="unmentioned", name="Unmentioned"),
+            Document(id=1, source_id="BigelowPodcast", url="u1", content_hash="h1"),
+            Document(id=2, source_id="JesseMichels", url="u2", content_hash="h2"),
+            Document(id=3, source_id="JesseMichels", url="u3", content_hash="h3"),
+        ])
+        session.flush()
+        session.add_all([
+            EntitySynonym(entity_id=2, target_id=1),
+            Mention(document_id=1, entity_id=1, local_id="a", surface="Alice"),
+            Mention(document_id=2, entity_id=2, local_id="b", surface="Alice Alias"),
+            Mention(document_id=3, entity_id=2, local_id="c", surface="Alice Alias"),
+            Mention(document_id=1, entity_id=3, local_id="d", surface="Bob"),
+            Mention(document_id=2, entity_id=4, local_id="e", surface="Carol"),
+            Relation(document_id=1, subject_id=1, object_id=3, predicate="WITNESSED", evidence="bigelow evidence"),
+            Relation(document_id=2, subject_id=1, object_id=3, predicate="WITNESSED", evidence="jesse evidence"),
+            Relation(document_id=3, subject_id=1, object_id=3, predicate="WITNESSED", evidence="latest jesse"),
+        ])
+        session.commit()
+    client = TestClient(create_app(Config(), Session))
+
+    default = client.get("/entities").text
+    assert 'value="BigelowPodcast" checked' in default
+    assert 'value="JesseMichels" checked' in default
+    assert "3 docs · 2 sources" in default
+    assert "3 documents ·" in default
+
+    all_sources = client.get("/entities", params=[
+        ("source_filter", "1"), ("source", "BigelowPodcast"), ("source", "JesseMichels"), ("type", "PERSON")
+    ]).text
+    assert 'name="entity_ids" value="5"' in all_sources
+    assert "3 docs · 2 sources" in all_sources
+
+    first = client.get("/entities", params={"source_filter": "1", "source": "BigelowPodcast", "type": "PERSON"}).text
+    assert 'value="BigelowPodcast" checked' in first
+    assert 'value="JesseMichels" checked' not in first
+    assert 'name="entity_ids" value="1"' in first
+    assert 'name="entity_ids" value="3"' in first
+    assert 'name="entity_ids" value="4"' not in first
+    assert "1 doc · 1 source" in first
+    assert "1 document ·" in first and "bigelow evidence" in first
+    assert "jesse evidence" not in first
+
+    alias = client.get("/entities", params={"source_filter": "1", "source": "JesseMichels", "q": "Alias"}).text
+    assert 'name="entity_ids" value="1"' in alias
+    assert "2 docs · 1 source" in alias
+    assert "2 documents ·" in alias and "latest jesse" in alias
+    assert "bigelow evidence" not in alias
+
+    none = client.get("/entities", params={"source_filter": "1", "type": "PERSON"}).text
+    assert "No entities found." in none and "No relations yet." in none
+    assert 'name="entity_ids" value=' not in none
+    assert 'value="BigelowPodcast" checked' not in none

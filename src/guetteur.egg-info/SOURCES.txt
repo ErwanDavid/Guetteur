@@ -34,6 +34,7 @@ src/guetteur/collectors/youtube.py
 src/guetteur/llm/__init__.py
 src/guetteur/llm/client.py
 src/guetteur/llm/corpus.py
+src/guetteur/llm/entity_summary.py
 src/guetteur/llm/extract.py
 src/guetteur/llm/observation.py
 src/guetteur/llm/schema.py
@@ -70,6 +71,7 @@ src/guetteur/web/templates/qa.html
 src/guetteur/web/templates/sources.html
 src/importers/gp_json.py
 tests/test_collections.py
+tests/test_entity_summary.py
 tests/test_entity_synonyms.py
 tests/test_geocoding.py
 tests/test_image_warehouse.py

@@ -641,6 +641,57 @@ def _extract_cfg(tmp_path, **kw):
     return Config(llm_log=str(tmp_path / "llm.jsonl"), **kw)
 
 
+@pytest.mark.parametrize("task", ["summary", "extract"])
+def test_failed_documents_retry_beyond_three_attempts_without_starving_new_work(tmp_path, caplog, task):
+    from datetime import datetime
+    from guetteur.llm.extract import extract_pending
+
+    S = make_session_factory(f"sqlite:///{tmp_path}/retry.db")
+    cfg = _extract_cfg(tmp_path, tasks={"extract": {"min_relevance": 3}})
+    with S() as s:
+        failed = Document(source_id="t", url="failed", title="Failed", content_text=DOC,
+                          content_hash="failed", published_at=datetime(2026, 1, 2))
+        fresh = Document(source_id="t", url="fresh", title="Fresh", content_text=DOC,
+                         content_hash="fresh", published_at=datetime(2026, 1, 1))
+        if task == "summary":
+            failed.summary_status, failed.summary_attempts = "failed", 3
+        else:
+            failed.extract_status, failed.extract_attempts = "failed", 3
+        s.add_all([failed, fresh])
+        s.flush()
+        if task == "extract":
+            for doc in (failed, fresh):
+                s.add(Summary(document_id=doc.id, model="m", prompt_version="v1", data={}, relevance=5))
+        failed_id, fresh_id = failed.id, fresh.id
+        s.commit()
+
+    llm = FakeLLM()
+    if task == "extract":
+        llm.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(EXTRACT)))])))
+    run = summarise_pending if task == "summary" else extract_pending
+    assert run(cfg, S, limit=1, client=llm) == 1
+    with S() as s:
+        assert getattr(s.get(Document, fresh_id), f"{task}_status") == "done"
+        assert getattr(s.get(Document, failed_id), f"{task}_attempts") == 3
+
+    class BrokenLLM(FakeLLM):
+        def create(self, **kw):
+            raise RuntimeError("model unavailable")
+
+    with caplog.at_level(logging.WARNING):
+        assert run(cfg, S, limit=1, client=BrokenLLM()) == 0
+    assert f"doc {failed_id} after 3 attempts" in caplog.text
+    with S() as s:
+        assert getattr(s.get(Document, failed_id), f"{task}_attempts") == 4
+        assert getattr(s.get(Document, failed_id), f"{task}_status") == "failed"
+
+    assert run(cfg, S, limit=1, client=llm) == 1
+    with S() as s:
+        assert getattr(s.get(Document, failed_id), f"{task}_attempts") == 5
+        assert getattr(s.get(Document, failed_id), f"{task}_status") == "done"
+
+
 def test_extraction_validates_and_resolves(tmp_path):
     from guetteur.db import Entity, Relation
     from guetteur.llm.extract import extract_pending

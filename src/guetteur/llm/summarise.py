@@ -31,7 +31,7 @@ def summarise_text(llm: LLMClient, title: str, text: str, doc_id: int | None = N
 
 
 def summarise_by_id(cfg: Config, Session, doc_id: int, client=None) -> bool:
-    """(Re)summarise one document on demand, ignoring the attempt limit. A failure keeps the old summary."""
+    """(Re)summarise one document on demand. A failure keeps the old summary."""
     llm = LLMClient(cfg, "summary", client)
     with Session() as s:
         d = s.get(Document, doc_id)
@@ -61,11 +61,12 @@ def summarise_pending(cfg: Config, Session, limit: int | None = None, client=Non
     llm = LLMClient(cfg, "summary", client)
     done = 0
     with Session() as s:
-        docs = s.scalars(select(Document).where(Document.summary_status.in_(["pending", "failed"]),
-                                                Document.summary_attempts < 3)
-                         .order_by(Document.published_at.desc().nullslast())
+        docs = s.scalars(select(Document).where(Document.summary_status.in_(["pending", "failed"]))
+                         .order_by(Document.summary_attempts, Document.published_at.desc().nullslast())
                          .limit(limit or llm.task.batch_size)).all()
         for d in docs:
+            if d.summary_attempts >= 3:
+                log.warning("retrying summary for doc %s after %s attempts", d.id, d.summary_attempts)
             d.summary_attempts += 1
             try:
                 data = summarise_text(llm, d.title, d.content_text, d.id)

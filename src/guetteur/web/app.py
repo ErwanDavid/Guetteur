@@ -588,12 +588,21 @@ def create_app(cfg: Config, Session) -> FastAPI:
     def entities(request: Request, type: str | None = None, q: str | None = None,
                  predicate: str | None = None):
         top_limit = 25
+        filtering_sources = "source_filter" in request.query_params or "source" in request.query_params
+        selected_sources = request.query_params.getlist("source")
         with Session() as s:
+            sources = s.scalars(select(Document.source_id).distinct().order_by(Document.source_id)).all()
+            if sources and set(selected_sources) == set(sources):
+                filtering_sources = False
             canonical_id = func.coalesce(EntitySynonym.target_id, Mention.entity_id)
-            doc_counts = dict(s.execute(
+            counts_stmt = (
                 select(canonical_id, func.count(func.distinct(Mention.document_id)))
                 .select_from(Mention).outerjoin(EntitySynonym, EntitySynonym.entity_id == Mention.entity_id)
-                .group_by(canonical_id)).all())
+                .group_by(canonical_id))
+            if filtering_sources:
+                counts_stmt = counts_stmt.join(Document, Document.id == Mention.document_id).where(
+                    Document.source_id.in_(selected_sources))
+            doc_counts = dict(s.execute(counts_stmt).all())
 
             def with_docs(found):
                 """Load full entities for the lightweight rows, as (entity, document count)."""
@@ -607,9 +616,12 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 owner.update(s.execute(select(EntitySynonym.entity_id, EntitySynonym.target_id)
                                        .where(EntitySynonym.target_id.in_(ids))).all())
                 seen: dict[int, set[str]] = {i: set() for i in ids}
-                for entity_id, source_id in s.execute(select(Mention.entity_id, Document.source_id).distinct()
-                                                      .join(Document, Document.id == Mention.document_id)
-                                                      .where(Mention.entity_id.in_(list(owner)))):
+                source_stmt = (select(Mention.entity_id, Document.source_id).distinct()
+                               .join(Document, Document.id == Mention.document_id)
+                               .where(Mention.entity_id.in_(list(owner))))
+                if filtering_sources:
+                    source_stmt = source_stmt.where(Document.source_id.in_(selected_sources))
+                for entity_id, source_id in s.execute(source_stmt):
                     seen[owner[entity_id]].add(source_id)
                 return [(e, n, len(seen[e.id])) for e, n in found]
 
@@ -620,7 +632,10 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 synonym_targets = (select(EntitySynonym.target_id).join(Entity, Entity.id == EntitySynonym.entity_id)
                                    .where(Entity.name.ilike(f"%{q}%")))
                 stmt = stmt.where(or_(Entity.name.ilike(f"%{q}%"), Entity.id.in_(synonym_targets)))
-            ranked = sorted(s.execute(stmt).all(), key=lambda r: (-doc_counts.get(r.id, 0), r.name, r.id))
+            found = s.execute(stmt).all()
+            if filtering_sources:
+                found = [r for r in found if r.id in doc_counts]
+            ranked = sorted(found, key=lambda r: (-doc_counts.get(r.id, 0), r.name, r.id))
             top: dict[str, list] = {}
             per_type: dict[str, list] = {t: [] for t in ([type] if type else get_args(EntityType))}
             for r in ranked:
@@ -632,6 +647,9 @@ def create_app(cfg: Config, Session) -> FastAPI:
                 func.count(func.distinct(Relation.document_id)).label("documents"),
                 func.max(Relation.id).label("latest_id"),
             ).group_by(Relation.subject_id, Relation.predicate, Relation.object_id)
+            if filtering_sources:
+                rstmt = rstmt.join(Document, Document.id == Relation.document_id).where(
+                    Document.source_id.in_(selected_sources))
             if predicate:
                 rstmt = rstmt.where(Relation.predicate == predicate)
             if type or q:
@@ -653,6 +671,7 @@ def create_app(cfg: Config, Session) -> FastAPI:
         return TEMPLATES.TemplateResponse(request, "entities.html", {
             "section": "entities", "top": top, "rels": rels, "types": types, "type": type,
             "predicates": predicates, "predicate": predicate, "q": q or "",
+            "sources": sources, "selected_sources": selected_sources if filtering_sources else sources,
             "search_results": ranked if type or q else None})
 
     @app.post("/entities/merge")
@@ -700,7 +719,7 @@ def create_app(cfg: Config, Session) -> FastAPI:
             "predicates": list(get_args(Predicate))})
 
     @app.get("/entity/{entity_id}")
-    def entity(request: Request, entity_id: int):
+    def entity(request: Request, entity_id: int, summary_failed: int = 0):
         with Session() as s:
             e = s.get(Entity, entity_id)
             if not e:
@@ -718,8 +737,33 @@ def create_app(cfg: Config, Session) -> FastAPI:
             for r in rels:
                 r.subject, r.object
             related = related_entities(s, entity_id)
+            summary = e.entity_summary
+            summary_docs = []
+            if summary:
+                docs_by_id = {d.id: d for d in s.scalars(select(Document).where(
+                    Document.id.in_(summary.document_ids)))}
+                summary_docs = [docs_by_id[doc_id] for doc_id in summary.document_ids if doc_id in docs_by_id]
         return TEMPLATES.TemplateResponse(request, "entity.html", {"section": "entities", "e": e, "docs": docs, "rels": rels,
-                                                                   "related": related, "synonyms": synonyms})
+                                                                   "related": related, "synonyms": synonyms,
+                                                                   "entity_summary": summary, "summary_docs": summary_docs,
+                                                                   "summary_failed": bool(summary_failed)})
+
+    @app.post("/entity/{entity_id}/summarise")
+    def summarise_entity_page(entity_id: int):
+        with Session() as s:
+            if not s.get(Entity, entity_id):
+                raise HTTPException(404)
+            target_id, _ = entity_group_ids(s, entity_id)
+        require_web_dependencies("Entity summarisation", "openai")
+        from ..llm.entity_summary import EntityNotFoundError, summarise_entity
+        try:
+            target_id = summarise_entity(cfg, Session, target_id)
+        except EntityNotFoundError:
+            raise HTTPException(404)
+        except Exception:
+            log.exception("entity summary failed for entity %s", target_id)
+            return RedirectResponse(f"/entity/{target_id}?summary_failed=1#entity-summary", status_code=303)
+        return RedirectResponse(f"/entity/{target_id}#entity-summary", status_code=303)
 
     @app.post("/doc/{doc_id}/extract")
     def extract_doc(doc_id: int):

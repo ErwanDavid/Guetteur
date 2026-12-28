@@ -208,6 +208,19 @@ class Entity(Base):
     name: Mapped[str] = mapped_column(String(300))
     aliases: Mapped[list] = mapped_column(JSON, default=list)
     attrs: Mapped[dict] = mapped_column(JSON, default=dict)
+    entity_summary: Mapped["EntitySummary | None"] = relationship(
+        cascade="all, delete-orphan", uselist=False
+    )
+
+
+class EntitySummary(Base):
+    __tablename__ = "entity_summary"
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entity.id"), primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(100))
+    document_ids: Mapped[list] = mapped_column(JSON, default=list)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class EntitySynonym(Base):
@@ -376,7 +389,7 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
         with source_engine.connect().execution_options(**conn_opts) as src, dest_engine.begin() as out:
             present = set(inspect(src).get_table_names())
             for table in Base.metadata.sorted_tables:
-                if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation", "geocode_cache"} and table.name not in present:
+                if table.name in {"document_description", "entity_synonym", "entity_summary", "observation_extraction", "observation", "geocode_cache"} and table.name not in present:
                     continue
                 if table.name == "document":
                     columns = {column["name"] for column in inspect(src).get_columns(table.name)}
@@ -477,7 +490,7 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
             present = set(inspect(source_conn).get_table_names())
             with archive_engine.begin() as archive_conn:
                 for table in tables:
-                    if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation"} and table.name not in present:
+                    if table.name in {"document_description", "entity_synonym", "entity_summary", "observation_extraction", "observation"} and table.name not in present:
                         continue
                     if table.name == "document":
                         columns = {column["name"] for column in inspect(source_conn).get_columns(table.name)}
@@ -493,7 +506,7 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
             archive_engine.dispose()
             temp_path.replace(archive_path)
             for table in reversed(tables):
-                if table.name in {"document_description", "entity_synonym", "observation_extraction", "observation"} and table.name not in present:
+                if table.name in {"document_description", "entity_synonym", "entity_summary", "observation_extraction", "observation"} and table.name not in present:
                     continue
                 source_conn.execute(delete(table))
     finally:

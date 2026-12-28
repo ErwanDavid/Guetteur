@@ -4,7 +4,7 @@ import json
 import logging
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from ..config import Config
 from ..db import Document, ObservationExtraction, ObservationRecord, utcnow
@@ -85,7 +85,7 @@ def _extract_one(session, llm: LLMClient, doc: Document) -> bool:
 
 
 def extract_observations_by_id(cfg: Config, Session, doc_id: int, client=None) -> bool:
-    """Extract one document on demand, ignoring its status and attempt limit."""
+    """Extract one document on demand, ignoring its status."""
     llm = LLMClient(cfg, "extract_observation", client)
     with Session() as session:
         doc = session.get(Document, doc_id)
@@ -99,15 +99,17 @@ def extract_pending_observations(cfg: Config, Session, limit: int | None = None,
     llm = LLMClient(cfg, "extract_observation", client)
     succeeded = failed = 0
     with Session() as session:
-        query = (select(Document)
+        query = (select(Document, ObservationExtraction.attempts)
                  .outerjoin(ObservationExtraction, ObservationExtraction.document_id == Document.id)
-                 .order_by(Document.published_at.desc().nullslast(), Document.id.desc())
+                 .order_by(func.coalesce(ObservationExtraction.attempts, 0),
+                           Document.published_at.desc().nullslast(), Document.id.desc())
                  .limit(limit if limit is not None else llm.task.batch_size))
         if not force:
             query = query.where(or_(ObservationExtraction.id.is_(None),
-                                    (ObservationExtraction.status.in_(["pending", "failed"]) &
-                                     (ObservationExtraction.attempts < 3))))
-        for doc in session.scalars(query).all():
+                                    ObservationExtraction.status.in_(["pending", "failed"])))
+        for doc, attempts in session.execute(query).all():
+            if attempts is not None and attempts >= 3:
+                log.warning("retrying observation extraction for doc %s after %s attempts", doc.id, attempts)
             if _extract_one(session, llm, doc):
                 succeeded += 1
             else:

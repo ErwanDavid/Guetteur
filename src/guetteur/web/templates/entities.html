@@ -1,5 +1,15 @@
 {% extends "base.html" %}{% block body %}
-<form><select name="type"><option value="">all types</option>{% for t in types %}<option {{'selected' if t==type}}>{{t}}</option>{% endfor %}</select>
+<form>
+<fieldset style="width:100%;border:1px solid #334052;border-radius:8px">
+<legend>Sources</legend>
+<input type="hidden" name="source_filter" value="1">
+<div><button type="button" onclick="this.closest('fieldset').querySelectorAll('input[name=source]').forEach(function(input){input.checked=true})">Check all</button>
+<button type="button" onclick="this.closest('fieldset').querySelectorAll('input[name=source]').forEach(function(input){input.checked=false})">Check none</button>
+<span class="meta">Choose sources, then click Filter.</span></div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.3rem;margin-top:.6rem;max-height:18rem;overflow-y:auto">
+{% for source in sources %}<label style="overflow-wrap:anywhere"><input type="checkbox" name="source" value="{{source}}" {{'checked' if source in selected_sources}}> {{source}}</label>{% else %}<span class="meta">No sources yet.</span>{% endfor %}
+</div></fieldset>
+<select name="type"><option value="">all types</option>{% for t in types %}<option {{'selected' if t==type}}>{{t}}</option>{% endfor %}</select>
 <select name="predicate"><option value="">all relations</option>{% for p in predicates %}<option {{'selected' if p==predicate}}>{{p}}</option>{% endfor %}</select>
 <input name="q" placeholder="name" value="{{q}}"><button>Filter</button></form>
 {% if search_results is not none %}<section><h3>Entity results</h3>

@@ -5,7 +5,8 @@
 <h4>1. Articles (default page)</h4>
 <p>The latest articles, sorted by publication date. Use the filter bar at the top (period, relevance, strangeness, source, keyword, sort order) to narrow the list. The language selector in the header switches summaries between English and French; articles not yet translated (see <code>guetteur translate</code>) stay in English.</p>
 <h4>2. Entities &amp; relations</h4>
-<p>The main entities (people, organisations, programs, observations...) and the relations between them. Filter by entity type first (for example PERSON or PROGRAM), then optionally by name or relation type.</p>
+<p>The main entities (people, organisations, programs, observations...) and the relations between them. Select sources and apply the filter to limit entities, document counts and relations to those sources. You can also filter by entity type (for example PERSON or PROGRAM), name or relation type.</p>
+<p>On an entity page, use “Summarise entity” to generate a persistent summary from article text mentioning the entity or its synonyms. It uses the summary LLM configuration and the <code>entity_symmary.md</code> prompt. The page lists the articles used and indicates when the input limit omitted text or articles.</p>
 <h4>3. Graph</h4>
 <p>Interactive graphs of relations. They are most useful when opened from a specific entity: use "Open in graph" on an entity page, or click a node and choose "Expand graph here" to add its relations to the current graph. The overview without an entity shows only the most connected entities.</p>
 <h4>4. Source Summary</h4>

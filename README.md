@@ -274,6 +274,9 @@ Set the maximum number of documents to process in one run:
 guetteur summarise --limit 5
 ```
 
+Failed summaries remain eligible for retry, with a warning logged after three
+attempts. Documents with fewer attempts are processed first.
+
 ### Translate summaries
 
 ```bash
@@ -305,7 +308,7 @@ between calls. Set an appropriate endpoint and model before running it: document
 text is sent to that provider.
 
 On an article page, use **Extract observations** or **Re-extract observations**
-to run this task for that article, including after the automatic retry limit.
+to run this task for that article.
 Previous observations are retained if extraction fails.
 
 The `observation_extraction` table stores a JSON array per document, along with
@@ -331,9 +334,10 @@ quotation, but the extractor does not verify it against the source text. Unknown
 fields are null or empty arrays; the observations remain unverified claims. An empty array with
 status `done` means the model found none. The document page displays the result;
 `guetteur status` and `/status` show counts of pending, done and failed
-documents. Failures are logged and retried up to three times. `--force` includes
-completed documents and retries exhausted failures; a failed retry retains any
-previously saved observations. Check model output before relying on it.
+documents. Failures remain eligible for retry, with a warning logged after three
+attempts; documents with fewer attempts are processed first. `--force` also includes
+completed documents; a failed retry retains any previously saved observations.
+Check model output before relying on it.
 This task does not run in the daemon, change entity extraction, or modify the
 original documents.
 
@@ -540,6 +544,9 @@ Summary and extraction track their state independently (`summary_status`, `extra
 pending / done / failed / skipped), so either can be re-run. Each task can use its own
 endpoint, model and prompt: URLs and key variables are defined once under `endpoints:`, and each entry under `tasks:` (`summary`, `extract`) picks an `endpoint`, `model` and `prompt` file in `config.yaml`; prompts live in
 `prompts/` next to `config.yaml` (edit them freely) and the version is taken from the file name (`extract.v1.md`).
+Failed entity extractions also remain eligible for retry, with a warning after
+three attempts; documents with fewer attempts are processed first. Extraction
+still respects the configured summary relevance threshold.
 
 ### Questions and answers
 

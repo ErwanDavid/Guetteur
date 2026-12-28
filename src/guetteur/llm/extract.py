@@ -192,7 +192,7 @@ def _extract_one(s, llm: LLMClient, d: Document) -> bool:
 
 
 def extract_by_id(cfg: Config, Session, doc_id: int, client=None) -> bool:
-    """Extract one document on demand, ignoring the relevance threshold and attempt limit."""
+    """Extract one document on demand, ignoring the relevance threshold."""
     llm = LLMClient(cfg, "extract", client)
     with Session() as s:
         d = s.get(Document, doc_id)
@@ -206,8 +206,8 @@ def extract_pending(cfg: Config, Session, limit: int | None = None, client=None,
     done = 0
     with Session() as s:
         stmt = (select(Document).outerjoin(Summary, Summary.document_id == Document.id)
-                .where(Document.extract_attempts < 3)
-                .order_by(Document.published_at.desc().nullslast()).limit(limit or llm.task.batch_size))
+                .order_by(Document.extract_attempts, Document.published_at.desc().nullslast())
+                .limit(limit or llm.task.batch_size))
         if not force:
             stmt = stmt.where(Document.extract_status.in_(["pending", "failed"]))
         if llm.task.min_relevance > 0:
@@ -218,5 +218,7 @@ def extract_pending(cfg: Config, Session, limit: int | None = None, client=None,
                 d.extract_status = "skipped"
                 s.commit()
                 continue
+            if d.extract_attempts >= 3:
+                log.warning("retrying extraction for doc %s after %s attempts", d.id, d.extract_attempts)
             done += _extract_one(s, llm, d)
     return done

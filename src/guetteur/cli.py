@@ -485,7 +485,7 @@ def extract(
 def extract_observation(
     ctx: typer.Context,
     limit: int = typer.Option(None, "--limit", min=1, help="Maximum number of documents."),
-    force: bool = typer.Option(False, "--force", help="Re-extract documents, including after three failures."),
+    force: bool = typer.Option(False, "--force", help="Re-extract documents, including completed ones."),
     config: str = Cfg,
 ):
     """Extract reported observations into structured JSON."""

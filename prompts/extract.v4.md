@@ -46,6 +46,7 @@ fewer, correct relations beat many doubtful ones.
 
 Example input: "Former AATIP director Luis Elizondo told the Senate on 2023-07-26 that sailors on the USS Nimitz
 saw a tic-tac object in 2004."
+
 Example output:
 {"entities":[
  {"id":"e1","type":"PERSON","name":"Luis Elizondo","attrs":{"role":"former AATIP director"}},
@@ -59,3 +60,6 @@ Example output:
  {"subject":"e1","predicate":"TESTIFIED_BEFORE","object":"e3","evidence":"told the Senate on 2023-07-26","confidence":0.9,"asserted_as":"fact"},
  {"subject":"e1","predicate":"REPORTED","object":"e4","evidence":"sailors on the USS Nimitz saw a tic-tac object in 2004","confidence":0.7,"asserted_as":"claim"},
  {"subject":"e2","predicate":"IS_A","object":"e5","evidence":"AATIP","confidence":0.9,"asserted_as":"fact"}]}
+
+Reply with ONE JSON object only, no prose
+JSON must be valid, no comments or text

@@ -1,4 +1,5 @@
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -70,7 +71,7 @@ def test_extract_multiple_status_and_backup(env, tmp_path):
         assert len(s.scalars(select(ObservationRecord)).all()) == 2
 
 
-def test_invalid_response_retries_and_force_preserves_previous_data(env):
+def test_invalid_response_retries_and_force_preserves_previous_data(env, caplog):
     cfg, S = env
     good = json.dumps({"observations": [observation()]})
     assert extract_pending_observations(cfg, S, client=Client([good])) == (1, 0)
@@ -81,14 +82,33 @@ def test_invalid_response_retries_and_force_preserves_previous_data(env):
         assert row.error
         assert len(s.scalars(select(ObservationRecord)).all()) == 1
     assert extract_pending_observations(cfg, S, client=Client(['{"observations": [}'])) == (0, 1)
-    assert extract_pending_observations(cfg, S, client=Client([])) == (0, 0)
-    assert extract_pending_observations(cfg, S, client=Client(['{"observations": []}']), force=True) == (1, 0)
+    with caplog.at_level(logging.WARNING):
+        assert extract_pending_observations(cfg, S, client=Client(['{"observations": []}'])) == (1, 0)
+    assert "doc 1 after 3 attempts" in caplog.text
     with S() as s:
         row = s.scalar(select(ObservationExtraction))
         assert row.status == "done" and row.attempts == 4 and row.data == [] and row.error is None
         assert s.scalars(select(ObservationRecord)).all() == []
     assert "No observations found." in TestClient(create_app(cfg, S)).get("/doc/1").text
     assert '#observations">' not in TestClient(create_app(cfg, S)).get("/").text
+
+
+def test_observation_retries_do_not_starve_new_documents(env):
+    cfg, S = env
+    with S() as s:
+        s.add(ObservationExtraction(document_id=1, status="failed", attempts=3, data=[]))
+        s.add(Document(source_id="source", url="https://example.test/2", title="New",
+                       content_text="A report", content_hash="new"))
+        s.commit()
+    empty = '{"observations": []}'
+    assert extract_pending_observations(cfg, S, limit=1, client=Client([empty])) == (1, 0)
+    with S() as s:
+        assert s.get(Document, 2).observation_extraction.status == "done"
+        assert s.get(Document, 1).observation_extraction.attempts == 3
+    assert extract_pending_observations(cfg, S, limit=1, client=Client([empty])) == (1, 0)
+    with S() as s:
+        assert s.get(Document, 1).observation_extraction.attempts == 4
+        assert s.get(Document, 1).observation_extraction.status == "done"
 
 
 def test_observation_evidence_is_not_checked_against_source(env):
