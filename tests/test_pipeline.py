@@ -1329,6 +1329,98 @@ def test_import_library(tmp_path, monkeypatch):
     assert lib.import_library(cfg, S, [tmp_path / "bad2.yaml"])["failed"]
 
 
+@pytest.mark.parametrize("refresh", [False, True])
+def test_import_library_source_and_kind(tmp_path, monkeypatch, refresh):
+    import guetteur.library as lib
+
+    documents = tmp_path / "documents.yaml"
+    documents.write_text(
+        "documents:\n"
+        "  - {title: First, kind: web, url: 'https://x/first'}\n"
+        "  - {title: Second, source: archive, kind: report, url: 'https://x/second'}\n"
+    )
+    cfg = Config(storage={"url": f"sqlite:///{tmp_path}/t.db"}, base_dir=tmp_path)
+    calls = []
+
+    def fake_fetch(_cfg, url):
+        calls.append(url)
+        return "Text for " + url
+
+    monkeypatch.setattr(lib, "fetch_text", fake_fetch)
+    Session = make_session_factory(cfg.storage.url)
+    assert lib.import_library(cfg, Session)["new"] == 2
+    with Session() as s:
+        assert [(d.source_id, d.kind) for d in s.query(Document).order_by(Document.url)] == [
+            ("library", "web"), ("archive", "report")]
+        assert s.get(SourceState, "library").items_total == 1
+        assert s.get(SourceState, "archive").items_total == 1
+
+    documents.write_text(
+        "- {title: First, source: archive, kind: official, url: 'https://x/first'}\n")
+    calls.clear()
+    result = lib.import_library(cfg, Session, refresh=refresh)
+    assert (result["new"], result["updated"], result["unchanged"]) == (0, 1, 0)
+    assert calls == (["https://x/first"] if refresh else [])
+    with Session() as s:
+        doc = s.query(Document).filter_by(url="https://x/first").one()
+        assert (doc.source_id, doc.kind) == ("archive", "official")
+        assert s.get(SourceState, "library").items_total == 0
+        assert s.get(SourceState, "archive").items_total == 2
+    assert lib.import_library(cfg, Session, refresh=refresh)["unchanged"] == 1
+
+
+def test_import_library_refresh_reassigns_all_versions(tmp_path, monkeypatch):
+    import guetteur.library as lib
+
+    documents = tmp_path / "documents.yaml"
+    documents.write_text("- {title: Report, kind: web, url: 'https://x/report'}\n")
+    cfg = Config(storage={"url": f"sqlite:///{tmp_path}/t.db"}, base_dir=tmp_path)
+    Session = make_session_factory(cfg.storage.url)
+    texts = iter(["first version", "second version", "third version"])
+    monkeypatch.setattr(lib, "fetch_text", lambda _cfg, url: next(texts))
+    assert lib.import_library(cfg, Session)["new"] == 1
+    assert lib.import_library(cfg, Session, refresh=True)["new"] == 1
+
+    documents.write_text("- {title: Report, source: archive, kind: report, url: 'https://x/report'}\n")
+    assert lib.import_library(cfg, Session, refresh=True)["new"] == 1
+    with Session() as s:
+        assert [(d.source_id, d.kind) for d in s.query(Document).all()] == [("archive", "report")] * 3
+        assert s.get(SourceState, "library").items_total == 0
+        assert s.get(SourceState, "archive").items_total == 3
+
+
+def test_import_library_tracks_failures_per_source(tmp_path, monkeypatch):
+    import guetteur.library as lib
+
+    documents = tmp_path / "documents.yaml"
+    documents.write_text(
+        "- {title: Good, source: good, kind: web, url: 'https://x/good'}\n"
+        "- {title: Bad, source: bad, kind: web, url: 'https://x/bad'}\n")
+    cfg = Config(storage={"url": f"sqlite:///{tmp_path}/t.db"}, base_dir=tmp_path)
+    Session = make_session_factory(cfg.storage.url)
+
+    def fake_fetch(_cfg, url):
+        if url.endswith("/bad"):
+            raise ValueError("fetch failed")
+        return "Text"
+
+    monkeypatch.setattr(lib, "fetch_text", fake_fetch)
+    result = lib.import_library(cfg, Session)
+    assert result["new"] == 1 and len(result["failed"]) == 1
+    with Session() as s:
+        assert s.get(SourceState, "good").last_status == "ok"
+        assert s.get(SourceState, "bad").last_status == "error"
+        assert "fetch failed" in s.get(SourceState, "bad").last_error
+
+
+@pytest.mark.parametrize("source", ["", "  ", "x" * 101])
+def test_import_library_rejects_invalid_source(source):
+    import guetteur.library as lib
+
+    with pytest.raises(ValueError):
+        lib.LibraryEntry(title="Invalid source", kind="web", url="https://x", source=source)
+
+
 def test_library_imports_local_pdf_file_urls(tmp_path, monkeypatch):
     import guetteur.library as lib
 

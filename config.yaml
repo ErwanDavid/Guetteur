@@ -216,7 +216,7 @@ tasks:
     local:
       base_url: "http://localhost:11434/v1"
       api_key_env: OLLAMA_API_KEY  # Ollama ignores the key.
-      model: eriktonon/gemma4-uncensored #gemma4:e4b # qwen3-4b-qwen3.6-plus-reasoning-distilled # ministral-3:3b  # Alternative: gemma-4-e4b-uncensored-hauhaucs-aggressive
+      model: gemma4:e4b # qwen3-4b-qwen3.6-plus-reasoning-distilled # ministral-3:3b  # Alternative: gemma-4-e4b-uncensored-hauhaucs-aggressive
     mistral:
       base_url: "https://api.mistral.ai/v1/"
       api_key_env: MISTRAL_API_KEY
@@ -240,7 +240,7 @@ tasks:
   extract_observation:
     endpoint: local
     prompt: extract-observation.v1.md
-    max_input_chars: 100000
+    max_input_chars: 60000
 
   extract:
     endpoint: local
@@ -255,7 +255,7 @@ tasks:
     max_input_chars: 50000         # maximum characters of retrieved summaries
 
   corpus_summary:
-    endpoint: google
+    endpoint: local
     prompt: corpus-summary.v1.md
     max_input_chars: 200000
 

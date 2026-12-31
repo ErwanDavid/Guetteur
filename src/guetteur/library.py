@@ -26,11 +26,17 @@ class LibraryEntry(BaseModel):
     title: str
     url: str
     kind: str = Field(max_length=20)  # e.g. official, wikipedia, report, book
+    source: str | None = Field(default=None, min_length=1, max_length=100)
     author: str | None = None
     published_at: datetime | None = None
     tags: list[str] = Field(default_factory=list)
     source_page: str | None = None
     source_description: str | None = None
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _source(cls, v):
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("url")
     @classmethod
@@ -139,28 +145,48 @@ def import_entries(cfg: Config, Session, entries: list[LibraryEntry], refresh: b
     if not entries:
         return res
     with Session() as s:
-        state = s.get(SourceState, source_id) or SourceState(id=source_id, items_total=0)
-        s.add(state)
-        state.last_run = utcnow()
+        states: dict[str, SourceState] = {}
+        errors: dict[str, list[tuple[str, str]]] = {}
+
+        def state_for(id: str) -> SourceState:
+            if id not in states:
+                state = s.get(SourceState, id) or SourceState(id=id, items_total=0)
+                s.add(state)
+                state.last_run = utcnow()
+                states[id] = state
+            return states[id]
+
         for e in entries:
+            entry_source = e.source or source_id
+            state = state_for(entry_source)
+
+            def update_metadata(d: Document) -> bool:
+                changed = False
+                if e.source is not None and d.source_id != entry_source:
+                    old_state = s.get(SourceState, d.source_id)
+                    if old_state and old_state.items_total:
+                        old_state.items_total -= 1
+                    state.items_total = (state.items_total or 0) + 1
+                    d.source_id = entry_source
+                    changed = True
+                if d.source_id == entry_source:
+                    for attr, new in (("title", e.title), ("author", e.author), ("kind", e.kind)):
+                        if getattr(d, attr) != new:
+                            setattr(d, attr, new)
+                            changed = True
+                    if e.published_at and d.published_at != e.published_at:
+                        d.published_at, changed = e.published_at, True
+                    tags = sorted({*d.tags, *e.tags})
+                    if tags != d.tags:
+                        d.tags, changed = tags, True
+                return _save_description(s, d, e) or changed
+
             try:
                 existing = s.scalars(select(Document).where(Document.url == e.url)).all()
                 if existing and not refresh:
                     changed = False
                     for d in existing:
-                        if d.source_id != source_id:
-                            changed |= _save_description(s, d, e)
-                            continue
-                        for attr, new in (("title", e.title), ("author", e.author), ("kind", e.kind)):
-                            if getattr(d, attr) != new:
-                                setattr(d, attr, new)
-                                changed = True
-                        if e.published_at and d.published_at != e.published_at:
-                            d.published_at, changed = e.published_at, True
-                        tags = sorted({*d.tags, *e.tags})
-                        if tags != d.tags:
-                            d.tags, changed = tags, True
-                        changed |= _save_description(s, d, e)
+                        changed |= update_metadata(d)
                     res["updated" if changed else "unchanged"] += 1
                     continue
                 text = fetch_text(cfg, e.url)
@@ -171,15 +197,17 @@ def import_entries(cfg: Config, Session, entries: list[LibraryEntry], refresh: b
                     text = e.source_description.strip()
                     content_origin = "source_description"
                 h = hashlib.sha256(re.sub(r"\s+", " ", text).encode()).hexdigest()
+                changed = False
+                if e.source is not None:
+                    for d in existing:
+                        changed |= update_metadata(d)
                 same = next((d for d in existing if d.content_hash == h), None)
                 if same:
-                    if same.source_id == source_id:
-                        same.title, same.author, same.kind = e.title, e.author, e.kind
-                    changed = _save_description(s, same, e)
+                    changed |= update_metadata(same)
                     res["updated" if changed else "unchanged"] += 1
                     continue
                 tags = sorted({*e.tags, *matching_keywords(f"{e.title} {text}", cfg.keywords)})
-                document = Document(source_id=source_id, url=e.url, title=e.title, author=e.author, kind=e.kind,
+                document = Document(source_id=entry_source, url=e.url, title=e.title, author=e.author, kind=e.kind,
                                     published_at=e.published_at, content_text=text, content_origin=content_origin,
                                     content_hash=h, tags=tags)
                 s.add(document)
@@ -190,9 +218,13 @@ def import_entries(cfg: Config, Session, entries: list[LibraryEntry], refresh: b
                 log.info("library: imported %s (%d chars)", e.title, len(text))
             except Exception as err:
                 log.warning("library: %s failed: %s", e.url, err)
-                res["failed"].append((e.url, str(err)[:300]))
-        state.last_status = "ok" if not res["failed"] else "error"
-        state.last_error = "; ".join(f"{u}: {m}" for u, m in res["failed"])[:1000] or None
+                failure = (e.url, str(err)[:300])
+                res["failed"].append(failure)
+                errors.setdefault(entry_source, []).append(failure)
+        for id, state in states.items():
+            failures = errors.get(id, [])
+            state.last_status = "error" if failures else "ok"
+            state.last_error = "; ".join(f"{u}: {m}" for u, m in failures)[:1000] or None
         s.commit()
     return res
 

@@ -1,10 +1,12 @@
 # Curated documents imported with `guetteur import-docs` (and hourly by `guetteur run`).
 # Each entry: title, kind (max 20 chars), url (PDF or web page) are required;
-# author, published_at (YYYY-MM-DD) and tags are optional.
+# source (defaults to library), author, published_at (YYYY-MM-DD) and tags are optional.
 documents:
   - title: Phoenix Lights
+    source: wikipedia
     kind: wikipedia
     url: https://en.wikipedia.org/wiki/Phoenix_Lights
+    # published_at: 2020-01-15  # Example only; replace with the actual publication date.
   - title: Pratto / Colares
     kind: wikipedia
     url: https://pt.wikipedia.org/wiki/Opera%C3%A7%C3%A3o_Prato

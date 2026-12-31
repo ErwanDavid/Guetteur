@@ -73,6 +73,7 @@ src/importers/gp_json.py
 tests/test_collections.py
 tests/test_entity_summary.py
 tests/test_entity_synonyms.py
+tests/test_extract_lock.py
 tests/test_geocoding.py
 tests/test_image_warehouse.py
 tests/test_llm_wait.py
@@ -80,5 +81,6 @@ tests/test_observation.py
 tests/test_pipeline.py
 tests/test_rag.py
 tests/test_rag_qa.py
+tests/test_sqlite_timeout.py
 tests/test_starred.py
 tests/test_web_minimal.py

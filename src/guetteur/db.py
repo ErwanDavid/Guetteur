@@ -7,10 +7,11 @@ import tempfile
 from time import perf_counter
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, delete, event, false, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
 
 log = logging.getLogger("guetteur.db")
 SLOW_QUERY_SECONDS = 1.0
+SQLITE_TIMEOUT_SECONDS = 60
 
 
 def _log_slow_query_before(conn, cursor, statement, parameters, context, executemany):
@@ -331,16 +332,20 @@ def _migrate(engine) -> None:
             c.execute(text(s))
 
 
+def _create_engine(url: str | URL):
+    is_sqlite = make_url(url).get_backend_name() == "sqlite"
+    return create_engine(url, future=True, connect_args={"timeout": SQLITE_TIMEOUT_SECONDS} if is_sqlite else {})
+
+
 def make_session_factory(url: str):
-    is_sqlite = url.startswith("sqlite")
-    engine = create_engine(url, future=True, connect_args={"timeout": 60} if is_sqlite else {})
+    engine = _create_engine(url)
+    is_sqlite = engine.url.get_backend_name() == "sqlite"
     if is_sqlite:
 
         @event.listens_for(engine, "connect")
         def _sqlite_pragmas(dbapi_conn, _rec):
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA busy_timeout=60000")
             cur.execute("PRAGMA synchronous=NORMAL")
             cur.close()
 
@@ -369,7 +374,7 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
         dest = Path(output)
     else:
         dest = Path(directory) / f"guetteur-{datetime.now().strftime('%Y%m%d-%H%M%S')}.sqlite3"
-    source_engine = create_engine(url, future=True)
+    source_engine = _create_engine(url)
     if source_engine.url.get_backend_name() == "sqlite" and source_engine.url.database \
             and Path(source_engine.url.database).resolve() == dest.resolve():
         source_engine.dispose()
@@ -382,7 +387,7 @@ def export_to_sqlite(url: str, output: str | Path | None = None, directory: str 
     fd, temp_name = tempfile.mkstemp(prefix=f".{dest.stem}-", suffix=".tmp", dir=dest.parent)
     os.close(fd)
     temp_path = Path(temp_name)
-    dest_engine = create_engine(URL.create("sqlite", database=str(temp_path)), future=True)
+    dest_engine = _create_engine(URL.create("sqlite", database=str(temp_path)))
     try:
         Base.metadata.create_all(dest_engine)
         conn_opts = {"isolation_level": "REPEATABLE READ"} if source_engine.url.get_backend_name() == "postgresql" else {}
@@ -421,8 +426,8 @@ def restore_from_sqlite(url: str, source: str | Path, replace: bool = False) -> 
     source = Path(source)
     if not source.is_file():
         raise FileNotFoundError(f"SQLite file not found: {source}")
-    src_engine = create_engine(f"sqlite+pysqlite:///file:{source.resolve()}?mode=ro&uri=true", future=True)
-    dst_engine = create_engine(url, future=True)
+    src_engine = _create_engine(f"sqlite+pysqlite:///file:{source.resolve()}?mode=ro&uri=true")
+    dst_engine = _create_engine(url)
     if dst_engine.url.get_backend_name() == "sqlite" and dst_engine.url.database \
             and Path(dst_engine.url.database).resolve() == source.resolve():
         raise ValueError("The file to restore must differ from the configured database")
@@ -481,8 +486,8 @@ def archive_and_reset(url: str, archive_dir: str | Path = "archives") -> Path:
     fd, temp_name = tempfile.mkstemp(prefix=f".{archive_path.stem}-", suffix=".tmp", dir=archive_dir)
     os.close(fd)
     temp_path = Path(temp_name)
-    source_engine = create_engine(url, future=True)
-    archive_engine = create_engine(URL.create("sqlite", database=str(temp_path)), future=True)
+    source_engine = _create_engine(url)
+    archive_engine = _create_engine(URL.create("sqlite", database=str(temp_path)))
     try:
         Base.metadata.create_all(archive_engine)
         tables = Base.metadata.sorted_tables

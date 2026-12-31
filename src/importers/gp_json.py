@@ -99,7 +99,7 @@ def insert_into_sql(data):
     }
     cols = ", ".join(row)
     placeholders = ", ".join(f":{k}" for k in row)
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_PATH, timeout=60) as conn:
         # UNIQUE (url, content_hash): re-runs skip existing rows
         cur = conn.execute(f"INSERT OR IGNORE INTO document ({cols}) VALUES ({placeholders})", row)
     #logging.info(f"Inserted into SQL: {cur.rowcount} row(s) for {row['url']}")

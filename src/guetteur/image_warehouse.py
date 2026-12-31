@@ -42,7 +42,7 @@ def load_image_config(path: Path) -> dict:
 def connect(config: dict) -> sqlite3.Connection:
     config["database"].parent.mkdir(parents=True, exist_ok=True)
     config["image_directory"].mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(config["database"], timeout=30)
+    db = sqlite3.connect(config["database"], timeout=60)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     db.executescript("""

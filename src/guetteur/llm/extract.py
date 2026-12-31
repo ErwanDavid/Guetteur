@@ -173,8 +173,8 @@ def render_prompt(template: str, s) -> str:
 
 
 def _extract_one(s, llm: LLMClient, d: Document) -> bool:
-    d.extract_attempts += 1
     llm.system = render_prompt(llm.template, s)
+    d.extract_attempts += 1
     try:
         store_extraction(s, d, *extract_document(llm, d.title, d.content_text, d.id))
         d.extract_status = "done"

@@ -56,6 +56,10 @@ Data is kept in the `guetteur-pgdata` volume. Use `docker stop guetteur-db` and
 Commands use `config.yaml` by default. Select another config with `--config` or
 `-c`, for example `guetteur fetch -c config.local.yaml`.
 
+SQLite connections wait up to 60 seconds for a lock, including backup and restore
+connections. SQLite still permits only one writer at a time; long transactions or
+competing processes can cause lock errors even with this timeout.
+
 Commands write timestamped logs to `log/guetteur.log` relative to the current
 working directory and also print logs to the console. The log file rotates at
 5 MiB, retaining up to five previous files.
@@ -204,6 +208,7 @@ Wikipedia article, ...) listed in a dedicated YAML file, `documents.yaml` next t
 ```yaml
 documents:
   - title: Cometa Report EN
+    source: cometa            # optional source id, defaults to library; max 100 characters
     kind: official            # free label, max 20 characters
     author: COMETA            # optional
     url: "https://archive.org/download/.../The%20Cometa%20Report.pdf"
@@ -221,10 +226,13 @@ guetteur import-docs --refresh          # download already stored documents agai
 
 A file may hold a `documents:` list, a plain list, or a single entry. PDFs are detected
 automatically and converted to text; other URLs are cleaned with trafilatura. Imported
-documents get the source id `library`, are not filtered by keywords, and then go through
-the normal summary and extraction steps. Documents already stored are not downloaded
-again (only their title, author, kind and date are updated from the file); a changed
-page is stored as a new version. A failing URL is reported and does not stop the others.
+documents use the specified `source` id, or `library` when omitted, are not filtered by
+keywords, and then go through the normal summary and extraction steps. Documents already
+stored are not downloaded again; for the same source, their title, author, kind and
+date are updated and tags are merged. An explicit `source` reassigns existing versions
+of the same URL, even if they were imported from another source. With `--refresh`, a
+changed page is stored as a new version. A failing URL is reported and does not stop
+the others.
 Point `library:` in `config.yaml` at other files or folders (relative to the config
 directory); `guetteur run` imports them at startup and then hourly.
 
